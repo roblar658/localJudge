@@ -1,0 +1,1101 @@
+use crate::db::{truncate_str, Database};
+use crate::i18n::{tr, verdict_label, Lang};
+use crate::models::{LanguageInfo, SubmissionDetail, TestCase};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024; // 16 MB stdout/stderr cap
+
+#[derive(Debug, Clone)]
+pub enum JudgeEvent {
+    Phase(String),
+    TestDone {
+        test_order: i64,
+        test_name: String,
+        is_sample: bool,
+        status: String,
+        time_ms: i64,
+        memory_kb: i64,
+        message: String,
+    },
+    Finished(Result<SubmissionDetail, String>),
+}
+
+#[derive(Clone)]
+pub struct JudgeEngine {
+    work_root: PathBuf,
+    run_lock: Arc<Mutex<()>>,
+    languages: Vec<LanguageInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SingleRunResult {
+    pub status: String, // AC, WA, TLE, MLE, RE
+    pub time_ms: i64,
+    pub memory_kb: i64,
+    pub actual_output: String,
+    pub stderr_output: String,
+    pub message: String,
+}
+
+impl JudgeEngine {
+    pub fn new(work_root: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&work_root);
+        let languages = detect_languages();
+        Self {
+            work_root,
+            run_lock: Arc::new(Mutex::new(())),
+            languages,
+        }
+    }
+
+    pub fn languages(&self) -> &[LanguageInfo] {
+        &self.languages
+    }
+
+    pub fn is_language_supported(&self, lang: &str) -> bool {
+        self.languages.iter().any(|l| l.id == lang && l.available)
+    }
+
+    pub fn judge_submission_sync(
+        &self,
+        db: &Database,
+        problem_id: i64,
+        language: &str,
+        source_code: &str,
+        on_event: impl FnMut(JudgeEvent),
+    ) -> Result<SubmissionDetail, String> {
+        self.judge_submission_sync_lang(db, problem_id, language, source_code, Lang::En, on_event)
+    }
+
+    pub fn judge_submission_sync_lang(
+        &self,
+        db: &Database,
+        problem_id: i64,
+        language: &str,
+        source_code: &str,
+        ui_lang: Lang,
+        mut on_event: impl FnMut(JudgeEvent),
+    ) -> Result<SubmissionDetail, String> {
+        let problem = db
+            .get_problem_lang(problem_id, ui_lang)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| tr(ui_lang, "Problem not found.", "Oppgaven ble ikke funnet.").to_string())?;
+
+        if !self.is_language_supported(language) {
+            return Err(match ui_lang {
+                Lang::En => format!("Language '{}' is not available on this system.", language),
+                Lang::No => format!("Språket '{}' er ikke tilgjengelig på dette systemet.", language),
+            });
+        }
+
+        let tests = db
+            .get_test_cases_lang(problem_id, ui_lang)
+            .map_err(|e| e.to_string())?;
+        if tests.is_empty() {
+            return Err(tr(
+                ui_lang,
+                "This problem has no test cases yet. Add at least one test first.",
+                "Oppgaven har ingen testtilfeller ennå. Legg til minst én test først.",
+            )
+            .to_string());
+        }
+
+        let total_tests = tests.len() as i64;
+        let submission_id = db
+            .create_submission(problem_id, language, source_code, total_tests)
+            .map_err(|e| e.to_string())?;
+
+        // 1. Check max code length FIRST
+        let code_len = source_code.len() as i64;
+        if code_len > problem.max_code_length {
+            let msg = match ui_lang {
+                Lang::En => format!(
+                    "Code length ({} bytes) exceeds maximum allowed length ({} bytes).",
+                    code_len, problem.max_code_length
+                ),
+                Lang::No => format!(
+                    "Kodelengden ({} bytes) overstiger maks tillatt lengde ({} bytes).",
+                    code_len, problem.max_code_length
+                ),
+            };
+            let skip_cle = tr(
+                ui_lang,
+                "Not run — code length exceeds limit.",
+                "Ikke kjørt — kodelengden overstiger grensen.",
+            );
+            for tc in &tests {
+                let _ = db.insert_submission_test_result(
+                    submission_id,
+                    tc,
+                    "SKIPPED",
+                    0,
+                    0,
+                    "",
+                    "",
+                    skip_cle,
+                );
+            }
+            db.finish_submission(submission_id, "CLE", &msg, 0, total_tests, None, 0, 0)
+                .map_err(|e| e.to_string())?;
+            return db
+                .get_submission_lang(submission_id, ui_lang)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| tr(ui_lang, "Submission not found.", "Fant ikke innsending.").to_string());
+        }
+
+        let _guard = self.run_lock.lock().unwrap();
+
+        let run_dir = self
+            .work_root
+            .join(format!("sub_{}_{}", submission_id, Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&run_dir).map_err(|e| match ui_lang {
+            Lang::En => format!("Could not create working directory: {}", e),
+            Lang::No => format!("Kunne ikke opprette arbeidskatalog: {}", e),
+        })?;
+        let cleanup = TempDirGuard(run_dir.clone());
+
+        // 2. Compile
+        on_event(JudgeEvent::Phase(match ui_lang {
+            Lang::En => format!("Compiling {} ({} bytes)...", language, code_len),
+            Lang::No => format!("Kompilerer {} ({} bytes)...", language, code_len),
+        }));
+        let compiled = match compile_source(language, source_code, &run_dir, ui_lang) {
+            Ok(cmd_spec) => cmd_spec,
+            Err(compile_err) => {
+                let skip_ce = tr(
+                    ui_lang,
+                    "Not run — compile error.",
+                    "Ikke kjørt — kompileringsfeil.",
+                );
+                for tc in &tests {
+                    let _ = db.insert_submission_test_result(
+                        submission_id,
+                        tc,
+                        "SKIPPED",
+                        0,
+                        0,
+                        "",
+                        "",
+                        skip_ce,
+                    );
+                }
+                db.finish_submission(
+                    submission_id,
+                    "CE",
+                    &truncate_str(&compile_err, 8000),
+                    0,
+                    total_tests,
+                    None,
+                    0,
+                    0,
+                )
+                .map_err(|e| e.to_string())?;
+                drop(cleanup);
+                return db
+                    .get_submission_lang(submission_id, ui_lang)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| tr(ui_lang, "Submission not found.", "Fant ikke innsending.").to_string());
+            }
+        };
+
+        // 3. Execute tests SEQUENTIALLY in order — STOP immediately on first failure!
+        let mut passed_tests: i64 = 0;
+        let mut max_time_used: i64 = 0;
+        let mut max_memory_used: i64 = 0;
+        let mut final_verdict = "AC".to_string();
+        let mut stopped_at: Option<i64> = None;
+
+        for (idx, tc) in tests.iter().enumerate() {
+            on_event(JudgeEvent::Phase(match ui_lang {
+                Lang::En => format!("Running test #{} of {}: {}...", tc.test_order, total_tests, tc.name),
+                Lang::No => format!("Kjører test #{} av {}: {}...", tc.test_order, total_tests, tc.name),
+            }));
+
+            let result = run_single_test(
+                &compiled.program,
+                &compiled.args,
+                &run_dir,
+                tc,
+                problem.max_time_ms,
+                problem.max_memory_mb,
+                ui_lang,
+            );
+
+            if result.time_ms > max_time_used {
+                max_time_used = result.time_ms;
+            }
+            if result.memory_kb > max_memory_used {
+                max_memory_used = result.memory_kb;
+            }
+
+            let stored_actual = if tc.is_sample || result.status != "AC" {
+                truncate_str(&result.actual_output, 2500)
+            } else {
+                String::new()
+            };
+            let stored_stderr = truncate_str(&result.stderr_output, 2000);
+
+            db.insert_submission_test_result(
+                submission_id,
+                tc,
+                &result.status,
+                result.time_ms,
+                result.memory_kb,
+                &stored_actual,
+                &stored_stderr,
+                &result.message,
+            )
+            .map_err(|e| e.to_string())?;
+
+            on_event(JudgeEvent::TestDone {
+                test_order: tc.test_order,
+                test_name: tc.name.clone(),
+                is_sample: tc.is_sample,
+                status: result.status.clone(),
+                time_ms: result.time_ms,
+                memory_kb: result.memory_kb,
+                message: result.message.clone(),
+            });
+
+            if result.status == "AC" {
+                passed_tests += 1;
+            } else {
+                final_verdict = result.status.clone();
+                stopped_at = Some(tc.test_order);
+
+                let status_lbl = verdict_label(ui_lang, &result.status);
+                let skip_msg = match ui_lang {
+                    Lang::En => format!(
+                        "Stopped — not run because test #{} failed ({}).",
+                        tc.test_order, status_lbl
+                    ),
+                    Lang::No => format!(
+                        "Stoppet — ikke kjørt fordi test #{} feilet ({}).",
+                        tc.test_order, status_lbl
+                    ),
+                };
+                for skipped_tc in &tests[idx + 1..] {
+                    db.insert_submission_test_result(
+                        submission_id,
+                        skipped_tc,
+                        "SKIPPED",
+                        0,
+                        0,
+                        "",
+                        "",
+                        &skip_msg,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    on_event(JudgeEvent::TestDone {
+                        test_order: skipped_tc.test_order,
+                        test_name: skipped_tc.name.clone(),
+                        is_sample: skipped_tc.is_sample,
+                        status: "SKIPPED".to_string(),
+                        time_ms: 0,
+                        memory_kb: 0,
+                        message: skip_msg.clone(),
+                    });
+                }
+                break;
+            }
+        }
+
+        db.finish_submission(
+            submission_id,
+            &final_verdict,
+            "",
+            passed_tests,
+            total_tests,
+            stopped_at,
+            max_time_used,
+            max_memory_used,
+        )
+        .map_err(|e| e.to_string())?;
+
+        drop(cleanup);
+        db.get_submission_lang(submission_id, ui_lang)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                tr(
+                    ui_lang,
+                    "Submission not found after execution.",
+                    "Fant ikke innsending etter kjøring.",
+                )
+                .to_string()
+            })
+    }
+}
+
+struct CompiledCommand {
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+fn compile_source(
+    language: &str,
+    source_code: &str,
+    dir: &Path,
+    ui_lang: Lang,
+) -> Result<CompiledCommand, String> {
+    match language {
+        "rust" => {
+            let src = dir.join("solution.rs");
+            let exe = dir.join("solution.exe");
+            std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("rustc");
+            cmd.arg("-O")
+                .arg("--edition=2021")
+                .arg("-o")
+                .arg(&exe)
+                .arg(&src)
+                .current_dir(dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+            Ok(CompiledCommand {
+                program: exe,
+                args: vec![],
+            })
+        }
+        "cpp" => {
+            let src = dir.join("solution.cpp");
+            let exe = dir.join("solution.exe");
+            std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("g++");
+            cmd.arg("-O2")
+                .arg("-std=c++20")
+                .arg("-o")
+                .arg(&exe)
+                .arg(&src)
+                .current_dir(dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+            Ok(CompiledCommand {
+                program: exe,
+                args: vec![],
+            })
+        }
+        "c" => {
+            let src = dir.join("solution.c");
+            let exe = dir.join("solution.exe");
+            std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
+            let mut cmd = Command::new("gcc");
+            cmd.arg("-O2")
+                .arg("-std=c17")
+                .arg("-o")
+                .arg(&exe)
+                .arg(&src)
+                .arg("-lm")
+                .current_dir(dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+            Ok(CompiledCommand {
+                program: exe,
+                args: vec![],
+            })
+        }
+        "python" => {
+            let src = dir.join("solution.py");
+            std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
+            let mut check = Command::new("python");
+            check
+                .arg("-m")
+                .arg("py_compile")
+                .arg(&src)
+                .current_dir(dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            check.creation_flags(CREATE_NO_WINDOW);
+            run_compiler_with_timeout(check, Duration::from_secs(10), ui_lang)?;
+
+            Ok(CompiledCommand {
+                program: PathBuf::from("python"),
+                args: vec!["-B".to_string(), src.to_string_lossy().to_string()],
+            })
+        }
+        other => Err(match ui_lang {
+            Lang::En => format!("Unknown programming language: {}", other),
+            Lang::No => format!("Ukjent programmeringsspråk: {}", other),
+        }),
+    }
+}
+
+fn run_compiler_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    ui_lang: Lang,
+) -> Result<(), String> {
+    let mut child = cmd.spawn().map_err(|e| match ui_lang {
+        Lang::En => format!("Failed to start compiler: {}", e),
+        Lang::No => format!("Klarte ikke å starte kompilator: {}", e),
+    })?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stdout_pipe {
+            let _ = r.take(65536).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stderr_pipe {
+            let _ = r.take(65536).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let out = out_thread.join().unwrap_or_default();
+                let err = err_thread.join().unwrap_or_default();
+                if status.success() {
+                    return Ok(());
+                } else {
+                    let combined = format!("{}{}", err, out).trim().to_string();
+                    return Err(if combined.is_empty() {
+                        match ui_lang {
+                            Lang::En => format!("Compilation failed with status {}", status),
+                            Lang::No => format!("Kompilering feilet med status {}", status),
+                        }
+                    } else {
+                        combined
+                    });
+                }
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(tr(
+                        ui_lang,
+                        "Compilation exceeded time limit (30 seconds).",
+                        "Kompilering overskred tidsgrensen (30 sekunder).",
+                    )
+                    .to_string());
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(match ui_lang {
+                    Lang::En => format!("Error during compilation: {}", e),
+                    Lang::No => format!("Feil under kompilering: {}", e),
+                });
+            }
+        }
+    }
+}
+
+pub fn run_single_test(
+    program: &Path,
+    args: &[String],
+    work_dir: &Path,
+    tc: &TestCase,
+    max_time_ms: i64,
+    max_memory_mb: i64,
+    ui_lang: Lang,
+) -> SingleRunResult {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(work_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return SingleRunResult {
+                status: "RE".to_string(),
+                time_ms: 0,
+                memory_kb: 0,
+                actual_output: String::new(),
+                stderr_output: e.to_string(),
+                message: match ui_lang {
+                    Lang::En => format!("Failed to start program: {}", e),
+                    Lang::No => format!("Klarte ikke å starte programmet: {}", e),
+                },
+            };
+        }
+    };
+
+    let max_mem_bytes = (max_memory_mb.max(8) as usize) * 1024 * 1024;
+    let hard_cap_bytes = max_mem_bytes.saturating_add(64 * 1024 * 1024);
+
+    #[cfg(windows)]
+    let job_guard = WindowsJobGuard::attach(&child, hard_cap_bytes);
+
+    let mut stdin_pipe = child.stdin.take();
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+
+    let input_bytes = tc.input_data.as_bytes().to_vec();
+    let stdin_thread = std::thread::spawn(move || {
+        if let Some(ref mut w) = stdin_pipe {
+            let _ = w.write_all(&input_bytes);
+            let _ = w.flush();
+        }
+        drop(stdin_pipe);
+    });
+
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stdout_pipe {
+            let _ = r.take(MAX_CAPTURE_BYTES as u64).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut r) = stderr_pipe {
+            let _ = r.take(1024 * 1024).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+
+    let start = Instant::now();
+    let timeout = Duration::from_millis(max_time_ms.max(50) as u64);
+    let mut timed_out = false;
+    let mut memory_exceeded = false;
+    let mut peak_memory_bytes: usize = 0;
+
+    let exit_status = loop {
+        #[cfg(windows)]
+        {
+            let cur_peak = query_peak_memory_bytes(&child, job_guard.as_ref());
+            if cur_peak > peak_memory_bytes {
+                peak_memory_bytes = cur_peak;
+            }
+            if peak_memory_bytes > max_mem_bytes {
+                memory_exceeded = true;
+                if let Some(ref jg) = job_guard {
+                    jg.terminate();
+                }
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                #[cfg(windows)]
+                {
+                    let final_peak = query_peak_memory_bytes(&child, job_guard.as_ref());
+                    if final_peak > peak_memory_bytes {
+                        peak_memory_bytes = final_peak;
+                    }
+                }
+                break Some(status);
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    timed_out = true;
+                    #[cfg(windows)]
+                    if let Some(ref jg) = job_guard {
+                        jg.terminate();
+                    }
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break None;
+            }
+        }
+    };
+
+    let elapsed_ms = start.elapsed().as_millis() as i64;
+    let _ = stdin_thread.join();
+    let actual_output = stdout_thread.join().unwrap_or_default();
+    let stderr_output = stderr_thread.join().unwrap_or_default();
+
+    #[cfg(windows)]
+    let job_limit_hit = job_guard
+        .as_ref()
+        .map(|jg| jg.peak_memory_bytes())
+        .unwrap_or(0);
+    #[cfg(windows)]
+    if job_limit_hit > peak_memory_bytes {
+        peak_memory_bytes = job_limit_hit;
+    }
+
+    let memory_kb = (peak_memory_bytes / 1024) as i64;
+
+    if peak_memory_bytes > max_mem_bytes {
+        memory_exceeded = true;
+    }
+
+    let stderr_lower = stderr_output.to_lowercase();
+    let oom_detected = stderr_lower.contains("memory allocation of")
+        || stderr_lower.contains("bad_alloc")
+        || stderr_lower.contains("memoryerror")
+        || stderr_lower.contains("out of memory");
+
+    if memory_exceeded || oom_detected {
+        let mb_used = (memory_kb as f64) / 1024.0;
+        let msg = if oom_detected && !memory_exceeded {
+            match ui_lang {
+                Lang::En => format!(
+                    "Memory limit exceeded (max {} MB) — oversized allocation was blocked.",
+                    max_memory_mb
+                ),
+                Lang::No => format!(
+                    "Minnegrense overskredet (maks {} MB) — for stor minneallokering ble stoppet.",
+                    max_memory_mb
+                ),
+            }
+        } else {
+            match ui_lang {
+                Lang::En => format!(
+                    "Memory limit exceeded: {:.1} MB used (max {} MB).",
+                    mb_used, max_memory_mb
+                ),
+                Lang::No => format!(
+                    "Minnegrense overskredet: {:.1} MB brukt (maks {} MB).",
+                    mb_used, max_memory_mb
+                ),
+            }
+        };
+        return SingleRunResult {
+            status: "MLE".to_string(),
+            time_ms: elapsed_ms,
+            memory_kb,
+            actual_output,
+            stderr_output,
+            message: msg,
+        };
+    }
+
+    if timed_out || elapsed_ms > max_time_ms {
+        return SingleRunResult {
+            status: "TLE".to_string(),
+            time_ms: elapsed_ms.max(max_time_ms),
+            memory_kb,
+            actual_output,
+            stderr_output,
+            message: match ui_lang {
+                Lang::En => format!(
+                    "Time limit exceeded: over {} ms (max {} ms per test).",
+                    max_time_ms, max_time_ms
+                ),
+                Lang::No => format!(
+                    "Tidsgrense overskredet: over {} ms (maks {} ms per test).",
+                    max_time_ms, max_time_ms
+                ),
+            },
+        };
+    }
+
+    match exit_status {
+        Some(status) if status.success() => {
+            match compare_outputs(&tc.expected_output, &actual_output, tc.is_sample, ui_lang) {
+                Ok(()) => SingleRunResult {
+                    status: "AC".to_string(),
+                    time_ms: elapsed_ms,
+                    memory_kb,
+                    actual_output,
+                    stderr_output,
+                    message: tr(ui_lang, "Accepted!", "Godkjent!").to_string(),
+                },
+                Err(diff_msg) => SingleRunResult {
+                    status: "WA".to_string(),
+                    time_ms: elapsed_ms,
+                    memory_kb,
+                    actual_output,
+                    stderr_output,
+                    message: diff_msg,
+                },
+            }
+        }
+        Some(status) => {
+            let code_str = status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| tr(ui_lang, "unknown", "ukjent").to_string());
+            SingleRunResult {
+                status: "RE".to_string(),
+                time_ms: elapsed_ms,
+                memory_kb,
+                actual_output,
+                stderr_output,
+                message: match ui_lang {
+                    Lang::En => format!("Runtime error (exit code {}).", code_str),
+                    Lang::No => format!("Kjøretidsfeil (exit-kode {}).", code_str),
+                },
+            }
+        }
+        None => SingleRunResult {
+            status: "RE".to_string(),
+            time_ms: elapsed_ms,
+            memory_kb,
+            actual_output,
+            stderr_output,
+            message: tr(
+                ui_lang,
+                "Program terminated unexpectedly.",
+                "Programmet avsluttet uventet.",
+            )
+            .to_string(),
+        },
+    }
+}
+
+pub fn normalize_output(s: &str) -> Vec<String> {
+    let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = normalized
+        .split('\n')
+        .map(|l| l.trim_end().to_string())
+        .collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn compare_outputs(
+    expected: &str,
+    actual: &str,
+    is_sample: bool,
+    ui_lang: Lang,
+) -> Result<(), String> {
+    let exp_lines = normalize_output(expected);
+    let act_lines = normalize_output(actual);
+
+    if exp_lines == act_lines {
+        return Ok(());
+    }
+
+    let max_len = exp_lines.len().max(act_lines.len());
+    for i in 0..max_len {
+        let e = exp_lines.get(i).map(String::as_str);
+        let a = act_lines.get(i).map(String::as_str);
+        if e != a {
+            if is_sample {
+                let eof = tr(ui_lang, "<end of output>", "<slutt på utdata>");
+                let e_disp = e
+                    .map(|x| truncate_str(x, 120))
+                    .unwrap_or_else(|| eof.to_string());
+                let a_disp = a
+                    .map(|x| truncate_str(x, 120))
+                    .unwrap_or_else(|| eof.to_string());
+                return Err(match ui_lang {
+                    Lang::En => format!(
+                        "Wrong answer on line {}: expected \"{}\", got \"{}\".",
+                        i + 1,
+                        e_disp,
+                        a_disp
+                    ),
+                    Lang::No => format!(
+                        "Feil svar på linje {}: forventet \"{}\", fikk \"{}\".",
+                        i + 1,
+                        e_disp,
+                        a_disp
+                    ),
+                });
+            } else {
+                let e_len = e.map(|x| x.len()).unwrap_or(0);
+                let a_len = a.map(|x| x.len()).unwrap_or(0);
+                return Err(match ui_lang {
+                    Lang::En => format!(
+                        "Wrong answer on hidden test (mismatch on line {}: expected {} chars, got {} chars; total {} vs {} lines).",
+                        i + 1,
+                        e_len,
+                        a_len,
+                        exp_lines.len(),
+                        act_lines.len()
+                    ),
+                    Lang::No => format!(
+                        "Feil svar på skjult test (avvik på linje {}: forventet {} tegn, fikk {} tegn; totalt {} vs {} linjer).",
+                        i + 1,
+                        e_len,
+                        a_len,
+                        exp_lines.len(),
+                        act_lines.len()
+                    ),
+                });
+            }
+        }
+    }
+
+    Err(tr(ui_lang, "Wrong answer.", "Feil svar.").to_string())
+}
+
+pub fn verdict_norwegian(v: &str) -> &'static str {
+    match v {
+        "AC" => "Godkjent",
+        "WA" => "Feil svar",
+        "TLE" => "Tidsgrense overskredet",
+        "MLE" => "Minnegrense overskredet",
+        "RE" => "Kjøretidsfeil",
+        "CE" => "Kompileringsfeil",
+        "CLE" => "Kodelengde overskredet",
+        "SKIPPED" => "Stoppet (ikke kjørt)",
+        "RUNNING" => "Kjører",
+        _ => "Ukjent",
+    }
+}
+
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        for _ in 0..3 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsJobGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl WindowsJobGuard {
+    fn attach(child: &std::process::Child, hard_mem_limit_bytes: usize) -> Option<Self> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        };
+
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = hard_mem_limit_bytes;
+
+            let ok_set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok_set == 0 {
+                CloseHandle(job);
+                return None;
+            }
+
+            let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+            let ok_assign = AssignProcessToJobObject(job, proc_handle);
+            if ok_assign == 0 {
+                CloseHandle(job);
+                return None;
+            }
+
+            Some(Self { handle: job })
+        }
+    }
+
+    fn peak_memory_bytes(&self) -> usize {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, QueryInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        };
+        unsafe {
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            let mut ret_len: u32 = 0;
+            let ok = QueryInformationJobObject(
+                self.handle,
+                JobObjectExtendedLimitInformation,
+                &mut info as *mut _ as *mut std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                &mut ret_len,
+            );
+            if ok != 0 {
+                info.PeakProcessMemoryUsed.max(info.PeakJobMemoryUsed)
+            } else {
+                0
+            }
+        }
+    }
+
+    fn terminate(&self) {
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        unsafe {
+            TerminateJobObject(self.handle, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJobGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        unsafe {
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_peak_memory_bytes(child: &std::process::Child, job: Option<&WindowsJobGuard>) -> usize {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+
+    let mut peak = job.map(|j| j.peak_memory_bytes()).unwrap_or(0);
+    unsafe {
+        let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        if K32GetProcessMemoryInfo(proc_handle, &mut pmc, pmc.cb) != 0 {
+            peak = peak.max(pmc.PeakPagefileUsage).max(pmc.PeakWorkingSetSize);
+        }
+    }
+    peak
+}
+
+fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
+    let mut c = Command::new(cmd);
+    c.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    let out = c.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout_text = String::from_utf8_lossy(&out.stdout);
+    let stderr_text = String::from_utf8_lossy(&out.stderr);
+    let line = stdout_text
+        .lines()
+        .next()
+        .or_else(|| stderr_text.lines().next())
+        .unwrap_or("tilgjengelig")
+        .trim()
+        .to_string();
+    Some(line)
+}
+
+fn detect_languages() -> Vec<LanguageInfo> {
+    let rust_ver = probe_tool("rustc", &["--version"]);
+    let py_ver = probe_tool("python", &["--version"]);
+    let cpp_ver = probe_tool("g++", &["--version"]);
+    let c_ver = probe_tool("gcc", &["--version"]);
+
+    vec![
+        LanguageInfo {
+            id: "rust".to_string(),
+            name: "Rust (rustc -O)".to_string(),
+            extension: ".rs".to_string(),
+            available: rust_ver.is_some(),
+            version: rust_ver.unwrap_or_else(|| "Not installed".to_string()),
+            starter_code: r#"use std::io::{self, Read, Write, BufWriter};
+
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+
+    // Write your solution here
+    let _ = writeln!(out, "{}", input.trim());
+}
+"#
+            .to_string(),
+        },
+        LanguageInfo {
+            id: "python".to_string(),
+            name: "Python 3".to_string(),
+            extension: ".py".to_string(),
+            available: py_ver.is_some(),
+            version: py_ver.unwrap_or_else(|| "Not installed".to_string()),
+            starter_code: r#"import sys
+
+def solve():
+    data = sys.stdin.read()
+    # Write your solution here
+    print(data.strip())
+
+if __name__ == "__main__":
+    solve()
+"#
+            .to_string(),
+        },
+        LanguageInfo {
+            id: "cpp".to_string(),
+            name: "C++ 20 (g++ -O2)".to_string(),
+            extension: ".cpp".to_string(),
+            available: cpp_ver.is_some(),
+            version: cpp_ver.unwrap_or_else(|| "Not installed".to_string()),
+            starter_code: r#"#include <bits/stdc++.h>
+using namespace std;
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+
+    string line;
+    if (getline(cin, line)) {
+        cout << line << "\n";
+    }
+    return 0;
+}
+"#
+            .to_string(),
+        },
+        LanguageInfo {
+            id: "c".to_string(),
+            name: "C 17 (gcc -O2)".to_string(),
+            extension: ".c".to_string(),
+            available: c_ver.is_some(),
+            version: c_ver.unwrap_or_else(|| "Not installed".to_string()),
+            starter_code: r#"#include <stdio.h>
+#include <stdlib.h>
+
+int main(void) {
+    char buf[4096];
+    if (fgets(buf, sizeof(buf), stdin)) {
+        fputs(buf, stdout);
+    }
+    return 0;
+}
+"#
+            .to_string(),
+        },
+    ]
+}

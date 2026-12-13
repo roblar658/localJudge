@@ -1,0 +1,15 @@
+# Rust build outputs
+/target/
+
+# Local user runtime data (SQLite DB, drafts, settings, sandbox runs)
+/data/
+
+# WiX debug symbols
+*.wixpdb
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.log

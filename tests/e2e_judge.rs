@@ -1,0 +1,482 @@
+use kompress_judge::db::Database;
+use kompress_judge::i18n::{fallback_language_notice, Lang};
+use kompress_judge::importer::{
+    export_problem_to_json, parse_problems_json_str, parse_test_files, parse_tests_json_str,
+    SAMPLE_PROBLEM_JSON_EN, SAMPLE_PROBLEM_JSON_NO, SAMPLE_TESTS_JSON_EN, SAMPLE_TESTS_JSON_NO,
+};
+use kompress_judge::judge::JudgeEngine;
+use kompress_judge::models::{
+    CreateProblemRequest, CreateTestCaseRequest, ProblemTranslation, SeedProblem, SeedTranslation,
+    UpdateProblemRequest, UpdateTestCaseRequest,
+};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use uuid::Uuid;
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kj_test_{}_{}", tag, Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn load_all_seed() -> Vec<SeedProblem> {
+    let mut all = Vec::new();
+    for f in ["problems_easy.json", "problems_medium.json", "problems_hard.json"] {
+        let p = PathBuf::from("seed_data").join(f);
+        let text = std::fs::read_to_string(&p)
+            .unwrap_or_else(|e| panic!("Klarte ikke å lese {}: {}", p.display(), e));
+        let mut list: Vec<SeedProblem> = serde_json::from_str(&text).unwrap();
+        all.append(&mut list);
+    }
+    all
+}
+
+#[test]
+fn test_full_judge_end_to_end() {
+    let dir = temp_test_dir("e2e");
+    let db = Database::open(dir.join("test.db")).unwrap();
+    let judge = JudgeEngine::new(dir.join("runs"));
+
+    // 1. Seed all 60 problems & verify counts, AI attribution, and 960 tests
+    let seeds = load_all_seed();
+    assert_eq!(seeds.len(), 60, "Must have exactly 60 problems");
+    let inserted = db.seed_problems(&seeds, false).unwrap();
+    assert_eq!(inserted, 60);
+    assert_eq!(db.problem_count().unwrap(), 60);
+
+    let all_probs = db.list_problems(None, None, None, None, None).unwrap();
+    let easy_n = all_probs.iter().filter(|p| p.difficulty == "Enkel").count();
+    let med_n = all_probs.iter().filter(|p| p.difficulty == "Middels").count();
+    let hard_n = all_probs.iter().filter(|p| p.difficulty == "Vanskelig").count();
+    assert_eq!((easy_n, med_n, hard_n), (20, 20, 20));
+
+    let mut total_tests = 0i64;
+    for p in &all_probs {
+        assert!(p.is_ai_generated, "Problem {} must be marked AI-generated", p.code);
+        assert!(!p.ai_notice.is_empty(), "Problem {} must have ai_notice", p.code);
+        assert!(p.test_count >= 16, "Problem {} must have >= 16 tests", p.code);
+        assert!(p.sample_count >= 3, "Problem {} must have >= 3 sample tests", p.code);
+        total_tests += p.test_count;
+    }
+    assert_eq!(total_tests, 960, "Expected 60 * 16 = 960 verified tests");
+
+    // 2. Search & filters
+    let huff = db.list_problems(Some("Huffman"), None, None, None, None).unwrap();
+    assert!(huff.len() >= 4, "Search for 'Huffman' should match multiple problems");
+    let bwt = db.list_problems(Some("BWT"), None, None, None, None).unwrap();
+    assert!(bwt.len() >= 4);
+    let ai_only = db.list_problems(None, None, None, None, Some("ai")).unwrap();
+    assert_eq!(ai_only.len(), 60);
+
+    // 3. Test real Rust AC solution on E01 (16/16 tests)
+    let e01_id = db.get_problem_by_code("E01").unwrap().unwrap();
+    let e01_rust = r#"
+use std::io::{self, Read};
+fn main() {
+    let mut s = String::new();
+    io::stdin().read_to_string(&mut s).unwrap();
+    let b = s.trim().as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let mut j = i + 1;
+        while j < b.len() && b[j] == b[i] { j += 1; }
+        out.push_str(&(j - i).to_string());
+        out.push(b[i] as char);
+        i = j;
+    }
+    println!("{}", out);
+}
+"#;
+    let sub_e01 = judge
+        .judge_submission_sync(&db, e01_id, "rust", e01_rust, |_| {})
+        .unwrap();
+    assert_eq!(sub_e01.verdict, "AC", "E01 Rust failed: {:?}", sub_e01);
+    assert_eq!(sub_e01.passed_tests, 16);
+    assert!(sub_e01.stopped_at_test.is_none());
+
+    // 4. Test real Python AC solution on E01 (16/16 tests)
+    let e01_py = r#"
+import sys
+s = sys.stdin.read().strip()
+out = []
+i = 0
+n = len(s)
+while i < n:
+    j = i + 1
+    while j < n and s[j] == s[i]:
+        j += 1
+    out.append(f"{j - i}{s[i]}")
+    i = j
+print("".join(out))
+"#;
+    let sub_e01_py = judge
+        .judge_submission_sync(&db, e01_id, "python", e01_py, |_| {})
+        .unwrap();
+    assert_eq!(sub_e01_py.verdict, "AC", "E01 Python failed: {:?}", sub_e01_py);
+    assert_eq!(sub_e01_py.passed_tests, 16);
+
+    // 5. Test STOP-ON-FIRST-FAILURE strictly in sequential order!
+    // Passes test #1 ("AAABBC") and test #2 ("ABCDEF"), fails test #3 ("ZZZZZZZZZZAAZZZZ")!
+    let e01_stop_at_3 = r#"
+use std::io::{self, Read};
+fn main() {
+    let mut s = String::new();
+    io::stdin().read_to_string(&mut s).unwrap();
+    let t = s.trim();
+    if t == "AAABBC" { println!("3A2B1C"); }
+    else if t == "ABCDEF" { println!("1A1B1C1D1E1F"); }
+    else { println!("FEIL_SVAR"); }
+}
+"#;
+    let sub_stop = judge
+        .judge_submission_sync(&db, e01_id, "rust", e01_stop_at_3, |_| {})
+        .unwrap();
+    assert_eq!(sub_stop.verdict, "WA");
+    assert_eq!(sub_stop.passed_tests, 2);
+    assert_eq!(sub_stop.stopped_at_test, Some(3));
+    assert_eq!(sub_stop.test_results.len(), 16);
+    assert_eq!(sub_stop.test_results[0].status, "AC");
+    assert_eq!(sub_stop.test_results[1].status, "AC");
+    assert_eq!(sub_stop.test_results[2].status, "WA");
+    for idx in 3..16 {
+        assert_eq!(
+            sub_stop.test_results[idx].status, "SKIPPED",
+            "Test #{} must be SKIPPED after test #3 failed",
+            idx + 1
+        );
+    }
+
+    // 6. Test HARD problem V08 (Streaming rANS) end-to-end on all 16 tests including 50k stress tests!
+    let v08_id = db.get_problem_by_code("V08").unwrap().unwrap();
+    let v08_rust = r#"
+use std::io::{self, Read};
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let mut lines = input.lines().filter(|l| !l.trim().is_empty());
+    let mut first = lines.next().unwrap().split_whitespace();
+    let k: usize = first.next().unwrap().parse().unwrap();
+    let pb: u32 = first.next().unwrap().parse().unwrap();
+    let m: u64 = 1u64 << pb;
+    let mut sym_idx = [0usize; 256];
+    let mut freq = vec![0u64; k];
+    let mut cum = vec![0u64; k + 1];
+    for i in 0..k {
+        let mut it = lines.next().unwrap().split_whitespace();
+        let ch = it.next().unwrap().as_bytes()[0];
+        let f: u64 = it.next().unwrap().parse().unwrap();
+        sym_idx[ch as usize] = i;
+        freq[i] = f;
+        cum[i + 1] = cum[i] + f;
+    }
+    let msg = lines.next().unwrap().trim().as_bytes();
+    let rans_l: u64 = 1u64 << 16;
+    let mut x = rans_l;
+    let mut words = Vec::new();
+    for &ch in msg.iter().rev() {
+        let s = sym_idx[ch as usize];
+        let f = freq[s];
+        let c = cum[s];
+        let x_max = ((rans_l >> pb) << 16) * f;
+        while x >= x_max {
+            words.push((x & 0xFFFF) as u16);
+            x >>= 16;
+        }
+        x = (x / f) * m + c + (x % f);
+    }
+    words.reverse();
+    println!("{} {}", x, words.len());
+    if !words.is_empty() {
+        let s: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        println!("{}", s.join(" "));
+    }
+}
+"#;
+    let sub_v08 = judge
+        .judge_submission_sync(&db, v08_id, "rust", v08_rust, |_| {})
+        .unwrap();
+    assert_eq!(sub_v08.verdict, "AC", "V08 rANS failed: {:?}", sub_v08);
+    assert_eq!(sub_v08.passed_tests, 16);
+
+    // 7. Test Max Code Length (CLE)
+    let m01_id = db.get_problem_by_code("M01").unwrap().unwrap();
+    let giant_code = format!("fn main() {{ /* {} */ }}", "x".repeat(15_000));
+    let sub_cle = judge
+        .judge_submission_sync(&db, m01_id, "rust", &giant_code, |_| {})
+        .unwrap();
+    assert_eq!(sub_cle.verdict, "CLE");
+    assert_eq!(sub_cle.passed_tests, 0);
+    assert!(sub_cle.test_results.iter().all(|r| r.status == "SKIPPED"));
+
+    // 8. Test Compile Error (CE)
+    let sub_ce = judge
+        .judge_submission_sync(&db, m01_id, "rust", "fn main() { invalid syntax ??? }", |_| {})
+        .unwrap();
+    assert_eq!(sub_ce.verdict, "CE");
+    assert!(!sub_ce.compile_output.is_empty());
+
+    // 9. Test custom uploaded problem + TLE + MLE + bulk file/zip test importer
+    let custom = db
+        .create_problem(CreateProblemRequest {
+            code: Some("CUST01".to_string()),
+            title: "Egendefinert testoppgave".to_string(),
+            difficulty: "Enkel".to_string(),
+            category: Some("Test".to_string()),
+            tags: Some(vec!["test".to_string()]),
+            story: "Tester tid, minne og opplasting.".to_string(),
+            description: "Skriv ut input uendret.".to_string(),
+            input_format: "En linje".to_string(),
+            output_format: "En linje".to_string(),
+            constraints: "Små data".to_string(),
+            max_time_ms: 250,
+            max_memory_mb: 24,
+            max_code_length: 2000,
+            is_ai_generated: Some(false),
+            ai_notice: None,
+            language: Some("no".to_string()),
+            translations: None,
+            tests: Some(vec![
+                CreateTestCaseRequest {
+                    name: Some("T1".to_string()),
+                    test_order: Some(1),
+                    input_data: "hei\n".to_string(),
+                    expected_output: "hei\n".to_string(),
+                    is_sample: Some(true),
+                },
+                CreateTestCaseRequest {
+                    name: Some("T2".to_string()),
+                    test_order: Some(2),
+                    input_data: "verden\n".to_string(),
+                    expected_output: "verden\n".to_string(),
+                    is_sample: Some(false),
+                },
+            ]),
+        })
+        .unwrap();
+    assert!(!custom.is_ai_generated);
+
+    // Bulk import .in/.out pair + .zip archive
+    let p_in = dir.join("03_extra.in");
+    let p_out = dir.join("03_extra.out");
+    std::fs::write(&p_in, "kompress\n").unwrap();
+    std::fs::write(&p_out, "kompress\n").unwrap();
+    let parsed_pair = parse_test_files(&[p_in, p_out], false).unwrap();
+    assert_eq!(parsed_pair.len(), 1);
+    db.add_test_cases(custom.id, parsed_pair).unwrap();
+
+    // Test ZIP import
+    let zip_path = dir.join("bulk.zip");
+    {
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("04_zip.in", opts).unwrap();
+        zw.write_all(b"rust\n").unwrap();
+        zw.start_file("04_zip.ans", opts).unwrap();
+        zw.write_all(b"rust\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let parsed_zip = parse_test_files(&[zip_path], false).unwrap();
+    assert_eq!(parsed_zip.len(), 1);
+    db.add_test_cases(custom.id, parsed_zip).unwrap();
+    assert_eq!(db.get_problem(custom.id).unwrap().unwrap().test_count, 4);
+
+    // TLE test (max_time_ms = 250)
+    let tle_code = "fn main() { loop { std::hint::spin_loop(); } }";
+    let sub_tle = judge
+        .judge_submission_sync(&db, custom.id, "rust", tle_code, |_| {})
+        .unwrap();
+    assert_eq!(sub_tle.verdict, "TLE", "Expected TLE, got {:?}", sub_tle);
+    assert_eq!(sub_tle.stopped_at_test, Some(1));
+    assert_eq!(sub_tle.test_results[1].status, "SKIPPED");
+
+    // MLE test A (max_memory_mb = 24, allocate & touch 50 MB -> exceeds soft cap, measured accurately)
+    let mle_code = r#"
+use std::io::{self, Read};
+fn main() {
+    let mut inp = String::new();
+    let _ = io::stdin().read_to_string(&mut inp);
+    let seed = inp.len().max(1);
+    let mut v = vec![seed as u8; 50 * 1024 * 1024];
+    let mut s = 0u64;
+    for i in (0..v.len()).step_by(4096) {
+        v[i] = ((i / 4096 + seed) & 255) as u8;
+        s += std::hint::black_box(v[i]) as u64;
+    }
+    println!("{}", std::hint::black_box(s));
+}
+"#;
+    let sub_mle = judge
+        .judge_submission_sync(&db, custom.id, "rust", mle_code, |_| {})
+        .unwrap();
+    assert_eq!(sub_mle.verdict, "MLE", "Expected MLE (soft cap), got {:?}", sub_mle);
+    assert_eq!(sub_mle.stopped_at_test, Some(1));
+    assert_eq!(sub_mle.test_results[1].status, "SKIPPED");
+
+    // MLE test B (max_memory_mb = 24, try allocating 300 MB -> blocked immediately by Windows Job Object hard cap!)
+    let mle_hard_code = r#"
+use std::io::{self, Read};
+fn main() {
+    let mut inp = String::new();
+    let _ = io::stdin().read_to_string(&mut inp);
+    let n = 300 * 1024 * 1024 + inp.len();
+    let v = std::hint::black_box(vec![1u8; n]);
+    println!("{}", v.len());
+}
+"#;
+    let sub_mle_hard = judge
+        .judge_submission_sync(&db, custom.id, "rust", mle_hard_code, |_| {})
+        .unwrap();
+    assert_eq!(sub_mle_hard.verdict, "MLE", "Expected MLE (hard cap), got {:?}", sub_mle_hard);
+    assert_eq!(sub_mle_hard.stopped_at_test, Some(1));
+
+    // 10. Verify Progress Overview accurately tracks solved vs attempted vs unattempted!
+    let ov = db.get_progress_overview().unwrap();
+    assert_eq!(ov.total_problems, 61);
+    assert_eq!(ov.solved_problems, 2); // E01 + V08
+    assert_eq!(ov.attempted_problems, 2); // M01 + CUST01
+    assert_eq!(ov.unattempted_problems, 57);
+    assert_eq!(ov.solved_list.len(), 2);
+    assert_eq!(ov.attempted_list.len(), 2);
+
+    // 11. Verify all 60 built-in English translations + partial-language fallback + JSON templates + editing!
+    let en_json = std::fs::read_to_string(PathBuf::from("seed_data").join("problems_en.json")).unwrap();
+    let en_list: Vec<SeedTranslation> = serde_json::from_str(&en_json).unwrap();
+    assert_eq!(en_list.len(), 60);
+    let applied = db.apply_builtin_translations(&en_list, Lang::En, false).unwrap();
+    assert_eq!(applied, 60);
+
+    // Built-in E01 must have both EN and NO cleanly!
+    let e01_en = db.get_problem_lang(e01_id, Lang::En).unwrap().unwrap();
+    let e01_no = db.get_problem_lang(e01_id, Lang::No).unwrap().unwrap();
+    assert_eq!(e01_en.resolved_lang, "en");
+    assert_eq!(e01_no.resolved_lang, "no");
+    assert_eq!(e01_en.available_languages, vec!["en".to_string(), "no".to_string()]);
+    assert_ne!(e01_en.title, e01_no.title);
+    assert!(fallback_language_notice(Lang::En, &e01_en.resolved_lang).is_none());
+
+    // CUST01 is Norwegian-only: requesting EN must cleanly fall back to NO with a language notice!
+    let cust_in_en = db.get_problem_lang(custom.id, Lang::En).unwrap().unwrap();
+    assert_eq!(cust_in_en.available_languages, vec!["no".to_string()]);
+    assert_eq!(cust_in_en.resolved_lang, "no");
+    assert!(fallback_language_notice(Lang::En, &cust_in_en.resolved_lang).is_some());
+
+    // Verify both EN and NO JSON templates parse and import cleanly
+    let sample_reqs_en = parse_problems_json_str(SAMPLE_PROBLEM_JSON_EN).unwrap();
+    assert_eq!(sample_reqs_en.len(), 1);
+    let imported_prob = db.create_problem(sample_reqs_en.into_iter().next().unwrap()).unwrap();
+    assert_eq!(imported_prob.code, "K01");
+    assert_eq!(imported_prob.available_languages, vec!["en".to_string()]);
+    assert_eq!(imported_prob.test_count, 2);
+
+    // English-only K01 queried in Norwegian must cleanly fall back to EN with notice!
+    let k01_in_no = db.get_problem_lang(imported_prob.id, Lang::No).unwrap().unwrap();
+    assert_eq!(k01_in_no.resolved_lang, "en");
+    assert!(fallback_language_notice(Lang::No, &k01_in_no.resolved_lang).is_some());
+
+    assert_eq!(parse_problems_json_str(SAMPLE_PROBLEM_JSON_NO).unwrap().len(), 1);
+    let sample_tests = parse_tests_json_str(SAMPLE_TESTS_JSON_EN).unwrap();
+    assert_eq!(sample_tests.len(), 3);
+    assert_eq!(parse_tests_json_str(SAMPLE_TESTS_JSON_NO).unwrap().len(), 3);
+    db.add_test_cases(imported_prob.id, sample_tests).unwrap();
+    assert_eq!(db.get_problem(imported_prob.id).unwrap().unwrap().test_count, 5);
+
+    // Also test { "tests": [...] } wrapper and `input`/`output` aliases
+    let alias_tests = parse_tests_json_str(
+        r#"{"tests": [{"name": "Alias", "input": "ZZ\n", "output": "2Z\n", "is_sample": false}]}"#,
+    )
+    .unwrap();
+    assert_eq!(alias_tests.len(), 1);
+    assert_eq!(alias_tests[0].input_data, "ZZ\n");
+    assert_eq!(alias_tests[0].expected_output, "2Z\n");
+
+    // Edit existing problem and add a Norwegian translation alongside updated English text!
+    let mut tr_map = HashMap::new();
+    tr_map.insert(
+        "en".to_string(),
+        ProblemTranslation {
+            title: "Updated RLE Challenge".to_string(),
+            category: "Compression+".to_string(),
+            tags: vec!["RLE".to_string(), "Updated".to_string()],
+            story: "Updated English story.".to_string(),
+            description: "Updated English description.".to_string(),
+            input_format: "New input".to_string(),
+            output_format: "New output".to_string(),
+            constraints: "N <= 50000".to_string(),
+            ai_notice: "Edited by user.".to_string(),
+        },
+    );
+    tr_map.insert(
+        "no".to_string(),
+        ProblemTranslation {
+            title: "Oppdatert RLE-oppgave".to_string(),
+            category: "Komprimering+".to_string(),
+            tags: vec!["RLE".to_string(), "Oppdatert".to_string()],
+            story: "Ny oppdatert historie.".to_string(),
+            description: "Oppdatert beskrivelse.".to_string(),
+            input_format: "Ny inn".to_string(),
+            output_format: "Ny ut".to_string(),
+            constraints: "N <= 50000".to_string(),
+            ai_notice: "Redigert av bruker.".to_string(),
+        },
+    );
+    let updated_prob = db
+        .update_problem(
+            imported_prob.id,
+            UpdateProblemRequest {
+                code: "K01-EDIT".to_string(),
+                difficulty: "Medium".to_string(),
+                max_time_ms: 1500,
+                max_memory_mb: 256,
+                max_code_length: 20000,
+                is_ai_generated: true,
+                default_lang: "en".to_string(),
+                translations: tr_map,
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_prob.code, "K01-EDIT");
+    assert_eq!(updated_prob.title, "Updated RLE Challenge");
+    assert_eq!(updated_prob.difficulty, "Middels");
+    assert_eq!(updated_prob.available_languages, vec!["en".to_string(), "no".to_string()]);
+    assert_eq!(
+        db.get_problem_lang(updated_prob.id, Lang::No).unwrap().unwrap().title,
+        "Oppdatert RLE-oppgave"
+    );
+
+    // Edit existing test case
+    let first_test = db.get_test_cases(updated_prob.id).unwrap().remove(0);
+    assert!(db
+        .update_test_case(
+            updated_prob.id,
+            first_test.id,
+            UpdateTestCaseRequest {
+                name: "Edited Sample".to_string(),
+                test_order: 1,
+                input_data: "AAAA\n".to_string(),
+                expected_output: "4A\n".to_string(),
+                is_sample: true,
+            },
+        )
+        .unwrap());
+    let reloaded_tc = db.get_test_case(updated_prob.id, first_test.id).unwrap().unwrap();
+    assert_eq!(reloaded_tc.name, "Edited Sample");
+    assert_eq!(reloaded_tc.input_data, "AAAA\n");
+    assert_eq!(reloaded_tc.expected_output, "4A\n");
+
+    // Export bilingual problem to JSON round-trip check
+    let exported_json = export_problem_to_json(
+        &db.get_problem_lang(updated_prob.id, Lang::En).unwrap().unwrap(),
+        &db.get_test_cases(updated_prob.id).unwrap(),
+    )
+    .unwrap();
+    let reparsed = parse_problems_json_str(&exported_json).unwrap();
+    assert_eq!(reparsed.len(), 1);
+    assert_eq!(reparsed[0].title, "Updated RLE Challenge");
+    assert_eq!(reparsed[0].translations.as_ref().unwrap().len(), 2);
+    assert_eq!(reparsed[0].tests.as_ref().unwrap().len(), 5);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

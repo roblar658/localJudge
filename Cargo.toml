@@ -1,0 +1,38 @@
+[package]
+name = "kompress-judge"
+version = "1.2.0"
+edition = "2024"
+authors = ["Robert Larsen"]
+license = "MIT"
+description = "LocalJudge - Pure native Rust competitive programming judge with English & Norwegian support (Copyright © 2026 Robert Larsen, MIT License)"
+
+[[bin]]
+name = "local-judge"
+path = "src/main.rs"
+
+[[bin]]
+name = "generate-seed"
+path = "src/bin/seed_gen/main.rs"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+rfd = "0.15"
+rusqlite = { version = "0.34", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+] }
+
+[profile.release]
+opt-level = 3

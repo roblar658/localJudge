@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="LocalJudge"
+           Manufacturer="Robert Larsen"
+           Version="1.2.0.0"
+           UpgradeCode="6F4C8E21-9A3D-4B7E-8C12-5D9F3E1A7B40"
+           Language="1033"
+           InstallerVersion="500"
+           Scope="perMachine">
+
+    <SummaryInformation Description="LocalJudge - Local Competitive Programming Judge (Copyright (c) 2026 Robert Larsen, MIT License)"
+                        Manufacturer="Robert Larsen"
+                        Keywords="LocalJudge;Competitive Programming;Compression;Rust;Robert Larsen" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of LocalJudge is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Application icon for Windows Apps & Features and shortcuts -->
+    <Icon Id="LocalJudgeIcon.ico" SourceFile="assets\localjudge.ico" />
+    <Property Id="ARPPRODUCTICON" Value="LocalJudgeIcon.ico" />
+    <Property Id="ARPCONTACT" Value="Robert Larsen" />
+    <Property Id="ARPCOMMENTS" Value="LocalJudge - Local Competitive Programming Judge (English &amp; Norwegian). Copyright (c) 2026 Robert Larsen (MIT License)." />
+
+    <!-- WiX UI with install directory selector and MIT License dialog -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="installer\LICENSE.rtf" />
+
+    <!-- Optional launch checkbox on ExitDialog -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch LocalJudge" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#LocalJudgeExe]" />
+    <CustomAction Id="LaunchApplication"
+                  DllEntry="WixShellExec"
+                  BinaryRef="Wix4UtilCA_X86"
+                  Impersonate="yes" />
+    <UI>
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+
+    <!-- Directory structure -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LocalJudge">
+        <Directory Id="SeedDataFolder" Name="seed_data" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="LocalJudge" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Core application files -->
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B83E1D42-7A9C-4E65-9F21-8C4D2A1E6F30">
+        <File Id="LocalJudgeExe"
+              Name="local-judge.exe"
+              Source="target\release\local-judge.exe"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="LicenseFile" Guid="C94F2E53-8B1D-4F76-A032-9D5E3B2F7A41">
+        <File Id="LocalJudgeLicense"
+              Name="LICENSE.txt"
+              Source="LICENSE.txt"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="ReadmeFile" Guid="DA503F64-9C2E-4087-B143-AE6F4C308B52">
+        <File Id="LocalJudgeReadme"
+              Name="README.md"
+              Source="README.md"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- 60 AI-generated compression problems (English + Norwegian, 960 verified tests) -->
+    <ComponentGroup Id="SeedDataComponents" Directory="SeedDataFolder">
+      <Component Id="SeedEasy" Guid="EB614075-AD3F-4198-C254-BF705D419C63">
+        <File Id="ProblemsEasyJson"
+              Name="problems_easy.json"
+              Source="seed_data\problems_easy.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedMedium" Guid="FC725186-BE40-42A9-D365-C0816E52AD74">
+        <File Id="ProblemsMediumJson"
+              Name="problems_medium.json"
+              Source="seed_data\problems_medium.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedHard" Guid="0D836297-CF51-43BA-E476-D1927F63BE85">
+        <File Id="ProblemsHardJson"
+              Name="problems_hard.json"
+              Source="seed_data\problems_hard.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedEnglish" Guid="3A1B95C4-4E82-47DF-91B6-7E2C5F8A3D19">
+        <File Id="ProblemsEnJson"
+              Name="problems_en.json"
+              Source="seed_data\problems_en.json"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Start Menu & Desktop shortcuts -->
+    <ComponentGroup Id="ShortcutComponents">
+      <Component Id="StartMenuShortcutComponent"
+                 Directory="ApplicationProgramsFolder"
+                 Guid="1E9473A8-D062-44CB-F587-E2A38074CF96">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="LocalJudge"
+                  Description="LocalJudge - Local Competitive Programming Judge (Copyright (c) 2026 Robert Larsen)"
+                  Target="[#LocalJudgeExe]"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="LocalJudgeIcon.ico" />
+        <RemoveFolder Id="CleanAppProgramsFolder"
+                      Directory="ApplicationProgramsFolder"
+                      On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Robert Larsen\LocalJudge"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcutComponent"
+                 Directory="DesktopFolder"
+                 Guid="2FA584B9-E173-45DC-0698-F3B49185D0A7">
+        <Shortcut Id="DesktopShortcut"
+                  Name="LocalJudge"
+                  Description="LocalJudge - Local Competitive Programming Judge (Copyright (c) 2026 Robert Larsen)"
+                  Target="[#LocalJudgeExe]"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="LocalJudgeIcon.ico" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\Robert Larsen\LocalJudge"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature"
+             Title="LocalJudge"
+             Description="LocalJudge desktop application (English &amp; Norwegian) with 60 AI-generated compression problems and 960 verified tests."
+             Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="SeedDataComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
+    </Feature>
+  </Package>
+</Wix>
