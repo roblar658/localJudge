@@ -7,7 +7,7 @@ Write-Host "==> 1/3 Stopping any running LocalJudge processes..." -ForegroundCol
 Stop-Process -Name "local-judge","kompress-judge" -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
 
-Write-Host "==> 2/3 Building LocalJudge v1.4.0 (release) with icon and copyright metadata..." -ForegroundColor Cyan
+Write-Host "==> 2/3 Building LocalJudge v1.5.0 (release) with icon and copyright metadata..." -ForegroundColor Cyan
 cargo build --release --bin local-judge
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build failed with exit code $LASTEXITCODE"
@@ -23,7 +23,7 @@ if (-not $WixExe) {
     }
 }
 
-$OutputMsi = Join-Path $ProjectRoot "installer\LocalJudge-Setup-1.4.0.msi"
+$OutputMsi = Join-Path $ProjectRoot "installer\LocalJudge-Setup-1.5.0.msi"
 if (Test-Path $OutputMsi) {
     Remove-Item $OutputMsi -Force
 }

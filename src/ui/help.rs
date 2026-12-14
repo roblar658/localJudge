@@ -452,6 +452,16 @@ impl LocalJudgeApp {
                         .size(13.2)
                         .color(THEME.text_secondary),
                     );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Supported languages: Rust (rustc -O), Python 3, Python 3 + NumPy (auto-detects NumPy from PATH, VIRTUAL_ENV, CONDA_PREFIX, py -3, or LOCALJUDGE_PYTHON_NUMPY, with single-thread BLAS enabled for accurate low-memory FFT/wavelet judging), C++ 20 (g++ -O2), and C 17 (gcc -O2).",
+                            "Støttede språk: Rust (rustc -O), Python 3, Python 3 + NumPy (finner automatisk NumPy i PATH, VIRTUAL_ENV, CONDA_PREFIX, py -3 eller LOCALJUDGE_PYTHON_NUMPY, med enkelttråds-BLAS aktivert for presis og minnevennlig FFT/wavelet-kjøring), C++ 20 (g++ -O2) og C 17 (gcc -O2).",
+                        ))
+                        .size(13.2)
+                        .color(THEME.text_secondary),
+                    );
                     ui.add_space(8.0);
                     egui::Grid::new("help_verdicts_grid")
                         .striped(true)

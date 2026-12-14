@@ -5,7 +5,7 @@ mod workspace;
 use crate::db::Database;
 use crate::i18n::{difficulty_label, tr, verdict_label, AppSettings, Lang};
 use crate::importer::parse_problems_json_file;
-use crate::judge::{JudgeEngine, JudgeEvent};
+use crate::judge::{language_display_label, JudgeEngine, JudgeEvent};
 use crate::models::*;
 use eframe::egui;
 use egui::{Color32, CornerRadius, Margin, RichText, Stroke, TextStyle, Vec2};
@@ -364,7 +364,18 @@ impl LocalJudgeApp {
         app
     }
 
-    pub fn apply_startup_navigation(&mut self, tab: Option<&str>, open_code: Option<&str>, subtab: Option<&str>) {
+    pub fn apply_startup_navigation(
+        &mut self,
+        tab: Option<&str>,
+        open_code: Option<&str>,
+        subtab: Option<&str>,
+        prog_lang: Option<&str>,
+    ) {
+        if let Some(pl) = prog_lang {
+            if self.judge.is_language_supported(pl) {
+                self.selected_language = pl.to_string();
+            }
+        }
         if let Some(code) = open_code {
             if let Ok(Some(pid)) = self.db.get_problem_by_code(&code.to_uppercase()) {
                 let st = match subtab.map(|s| s.to_lowercase()).as_deref() {
@@ -944,8 +955,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.4.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.4.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.5.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.5.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),
@@ -2386,7 +2397,7 @@ impl LocalJudgeApp {
                                 {
                                     open_prob_id = Some(s.problem_id);
                                 }
-                                ui.label(RichText::new(&s.language).monospace());
+                                ui.label(RichText::new(language_display_label(&s.language)).monospace());
                                 verdict_badge(ui, &s.verdict, lang);
                                 let stop_txt = if let Some(st) = s.stopped_at_test {
                                     match lang {
@@ -2569,11 +2580,15 @@ impl LocalJudgeApp {
                         RichText::new(match lang {
                             Lang::En => format!(
                                 "Language: {}  ·  Length: {} / {} bytes",
-                                sub.language, sub.code_length, sub.max_code_length
+                                language_display_label(&sub.language),
+                                sub.code_length,
+                                sub.max_code_length
                             ),
                             Lang::No => format!(
                                 "Språk: {}  ·  Lengde: {} / {} bytes",
-                                sub.language, sub.code_length, sub.max_code_length
+                                language_display_label(&sub.language),
+                                sub.code_length,
+                                sub.max_code_length
                             ),
                         })
                         .color(THEME.muted),

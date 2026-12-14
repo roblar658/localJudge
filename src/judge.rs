@@ -39,6 +39,19 @@ pub struct JudgeEngine {
     work_root: PathBuf,
     run_lock: Arc<Mutex<()>>,
     languages: Vec<LanguageInfo>,
+    python_cmd: Option<(PathBuf, Vec<String>)>,
+    python_numpy_cmd: Option<(PathBuf, Vec<String>)>,
+}
+
+pub fn language_display_label(id: &str) -> &str {
+    match id {
+        "rust" => "Rust",
+        "python" => "Python 3",
+        "python_numpy" => "Python + NumPy",
+        "cpp" => "C++ 20",
+        "c" => "C 17",
+        other => other,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,11 +68,13 @@ pub struct SingleRunResult {
 impl JudgeEngine {
     pub fn new(work_root: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&work_root);
-        let languages = detect_languages();
+        let (languages, python_cmd, python_numpy_cmd) = detect_languages();
         Self {
             work_root,
             run_lock: Arc::new(Mutex::new(())),
             languages,
+            python_cmd,
+            python_numpy_cmd,
         }
     }
 
@@ -184,12 +199,20 @@ impl JudgeEngine {
         })?;
         let cleanup = TempDirGuard(run_dir.clone());
 
-        // 2. Compile
+        // 2. Compile / syntax-check
+        let lang_lbl = language_display_label(language);
         on_event(JudgeEvent::Phase(match ui_lang {
-            Lang::En => format!("Compiling {} ({} bytes)...", language, code_len),
-            Lang::No => format!("Kompilerer {} ({} bytes)...", language, code_len),
+            Lang::En => format!("Compiling {} ({} bytes)...", lang_lbl, code_len),
+            Lang::No => format!("Kompilerer {} ({} bytes)...", lang_lbl, code_len),
         }));
-        let compiled = match compile_source(language, source_code, &run_dir, ui_lang) {
+        let compiled = match compile_source(
+            language,
+            source_code,
+            &run_dir,
+            ui_lang,
+            self.python_cmd.as_ref(),
+            self.python_numpy_cmd.as_ref(),
+        ) {
             Ok(cmd_spec) => cmd_spec,
             Err(compile_err) => {
                 let skip_ce = tr(
@@ -259,9 +282,10 @@ impl JudgeEngine {
                     }
                 }));
 
-                let res = run_single_test(
+                let res = run_single_test_with_env(
                     &compiled.program,
                     &compiled.args,
+                    &compiled.env,
                     &run_dir,
                     tc,
                     problem.max_time_ms,
@@ -400,6 +424,21 @@ impl JudgeEngine {
 struct CompiledCommand {
     program: PathBuf,
     args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
+/// Limits OpenBLAS/OMP/MKL worker threads to 1 so NumPy does not reserve 500+ MB
+/// of Windows commit memory per process on multi-core CPUs, and forces UTF-8 stdio.
+fn python_runtime_env() -> Vec<(String, String)> {
+    vec![
+        ("OPENBLAS_NUM_THREADS".to_string(), "1".to_string()),
+        ("OMP_NUM_THREADS".to_string(), "1".to_string()),
+        ("MKL_NUM_THREADS".to_string(), "1".to_string()),
+        ("NUMEXPR_NUM_THREADS".to_string(), "1".to_string()),
+        ("VECLIB_MAXIMUM_THREADS".to_string(), "1".to_string()),
+        ("BLIS_NUM_THREADS".to_string(), "1".to_string()),
+        ("PYTHONUTF8".to_string(), "1".to_string()),
+    ]
 }
 
 fn compile_source(
@@ -407,6 +446,8 @@ fn compile_source(
     source_code: &str,
     dir: &Path,
     ui_lang: Lang,
+    python_cmd: Option<&(PathBuf, Vec<String>)>,
+    python_numpy_cmd: Option<&(PathBuf, Vec<String>)>,
 ) -> Result<CompiledCommand, String> {
     match language {
         "rust" => {
@@ -429,6 +470,7 @@ fn compile_source(
             Ok(CompiledCommand {
                 program: exe,
                 args: vec![],
+                env: vec![],
             })
         }
         "cpp" => {
@@ -451,6 +493,7 @@ fn compile_source(
             Ok(CompiledCommand {
                 program: exe,
                 args: vec![],
+                env: vec![],
             })
         }
         "c" => {
@@ -474,26 +517,49 @@ fn compile_source(
             Ok(CompiledCommand {
                 program: exe,
                 args: vec![],
+                env: vec![],
             })
         }
-        "python" => {
+        "python" | "python_numpy" => {
             let src = dir.join("solution.py");
             std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
-            let mut check = Command::new("python");
+            let default_py = (PathBuf::from("python"), Vec::new());
+            let (py_prog, py_prefix) = if language == "python_numpy" {
+                python_numpy_cmd.ok_or_else(|| {
+                    tr(
+                        ui_lang,
+                        "Python 3 with NumPy is not installed on this system. Install it with: pip install numpy",
+                        "Python 3 med NumPy er ikke installert på dette systemet. Installer med: pip install numpy",
+                    )
+                    .to_string()
+                })?
+            } else {
+                python_cmd.unwrap_or(&default_py)
+            };
+
+            let py_env = python_runtime_env();
+            let mut check = Command::new(py_prog);
             check
+                .args(py_prefix)
                 .arg("-m")
                 .arg("py_compile")
                 .arg(&src)
                 .current_dir(dir)
+                .envs(py_env.iter().map(|(k, v)| (k, v)))
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             #[cfg(windows)]
             check.creation_flags(CREATE_NO_WINDOW);
             run_compiler_with_timeout(check, Duration::from_secs(10), ui_lang)?;
 
+            let mut run_args = py_prefix.clone();
+            run_args.push("-B".to_string());
+            run_args.push(src.to_string_lossy().to_string());
+
             Ok(CompiledCommand {
-                program: PathBuf::from("python"),
-                args: vec!["-B".to_string(), src.to_string_lossy().to_string()],
+                program: py_prog.clone(),
+                args: run_args,
+                env: py_env,
             })
         }
         other => Err(match ui_lang {
@@ -584,9 +650,24 @@ pub fn run_single_test(
     max_memory_mb: i64,
     ui_lang: Lang,
 ) -> SingleRunResult {
+    run_single_test_with_env(program, args, &[], work_dir, tc, max_time_ms, max_memory_mb, ui_lang)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_single_test_with_env(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    work_dir: &Path,
+    tc: &TestCase,
+    max_time_ms: i64,
+    max_memory_mb: i64,
+    ui_lang: Lang,
+) -> SingleRunResult {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .current_dir(work_dir)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1067,9 +1148,18 @@ fn query_peak_memory_bytes(child: &std::process::Child, job: Option<&WindowsJobG
     peak
 }
 
-fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
+fn probe_tool_with_env(
+    cmd: &Path,
+    prefix_args: &[String],
+    args: &[&str],
+    env: &[(String, String)],
+) -> Option<String> {
     let mut c = Command::new(cmd);
-    c.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(prefix_args)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);
     let out = c.output().ok()?;
@@ -1082,19 +1172,95 @@ fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
         .lines()
         .next()
         .or_else(|| stderr_text.lines().next())
-        .unwrap_or("tilgjengelig")
+        .unwrap_or("available")
         .trim()
         .to_string();
     Some(line)
 }
 
-fn detect_languages() -> Vec<LanguageInfo> {
+fn probe_tool(cmd: &str, args: &[&str]) -> Option<String> {
+    probe_tool_with_env(Path::new(cmd), &[], args, &[])
+}
+
+fn python_candidates(override_env: &str) -> Vec<(PathBuf, Vec<String>)> {
+    let mut list: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    if let Ok(custom) = std::env::var(override_env) {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            list.push((PathBuf::from(trimmed), vec![]));
+        }
+    }
+    if let Ok(venv) = std::env::var("VIRTUAL_ENV") {
+        let p = if cfg!(windows) {
+            PathBuf::from(&venv).join("Scripts").join("python.exe")
+        } else {
+            PathBuf::from(&venv).join("bin").join("python")
+        };
+        if p.exists() {
+            list.push((p, vec![]));
+        }
+    }
+    if let Ok(conda) = std::env::var("CONDA_PREFIX") {
+        let p = if cfg!(windows) {
+            PathBuf::from(&conda).join("python.exe")
+        } else {
+            PathBuf::from(&conda).join("bin").join("python")
+        };
+        if p.exists() {
+            list.push((p, vec![]));
+        }
+    }
+    list.push((PathBuf::from("python"), vec![]));
+    list.push((PathBuf::from("python3"), vec![]));
+    #[cfg(windows)]
+    list.push((PathBuf::from("py"), vec!["-3".to_string()]));
+    list
+}
+
+fn resolve_python_plain() -> Option<(PathBuf, Vec<String>, String)> {
+    let py_env = python_runtime_env();
+    for (prog, prefix) in python_candidates("LOCALJUDGE_PYTHON") {
+        if let Some(ver) = probe_tool_with_env(&prog, &prefix, &["--version"], &py_env) {
+            if ver.starts_with("Python 3") {
+                return Some((prog, prefix, ver));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_python_numpy() -> Option<(PathBuf, Vec<String>, String)> {
+    let py_env = python_runtime_env();
+    let probe_script = "import sys, numpy; assert sys.version_info[0] >= 3; print(f'Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} + NumPy {numpy.__version__}')";
+    for (prog, prefix) in python_candidates("LOCALJUDGE_PYTHON_NUMPY") {
+        if let Some(ver) =
+            probe_tool_with_env(&prog, &prefix, &["-B", "-c", probe_script], &py_env)
+        {
+            if ver.contains("NumPy") {
+                return Some((prog, prefix, ver));
+            }
+        }
+    }
+    None
+}
+
+fn detect_languages() -> (
+    Vec<LanguageInfo>,
+    Option<(PathBuf, Vec<String>)>,
+    Option<(PathBuf, Vec<String>)>,
+) {
     let rust_ver = probe_tool("rustc", &["--version"]);
-    let py_ver = probe_tool("python", &["--version"]);
+    let py_found = resolve_python_plain();
+    let py_np_found = resolve_python_numpy();
     let cpp_ver = probe_tool("g++", &["--version"]);
     let c_ver = probe_tool("gcc", &["--version"]);
 
-    vec![
+    let python_cmd = py_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
+    let python_numpy_cmd = py_np_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
+    let py_ver = py_found.map(|(_, _, v)| v);
+    let py_np_ver = py_np_found.map(|(_, _, v)| v);
+
+    let langs = vec![
         LanguageInfo {
             id: "rust".to_string(),
             name: "Rust (rustc -O)".to_string(),
@@ -1127,6 +1293,29 @@ def solve():
     data = sys.stdin.read()
     # Write your solution here
     print(data.strip())
+
+if __name__ == "__main__":
+    solve()
+"#
+            .to_string(),
+        },
+        LanguageInfo {
+            id: "python_numpy".to_string(),
+            name: "Python 3 + NumPy".to_string(),
+            extension: ".py".to_string(),
+            available: py_np_ver.is_some(),
+            version: py_np_ver.unwrap_or_else(|| "Not installed (pip install numpy)".to_string()),
+            starter_code: r#"import sys
+import numpy as np
+
+def solve():
+    tokens = sys.stdin.read().split()
+    if not tokens:
+        return
+    n = int(tokens[0])
+    x = np.array(tokens[1:1 + n], dtype=np.float64)
+    # Write your NumPy solution here (e.g. np.fft.rfft(x))
+    print(n)
 
 if __name__ == "__main__":
     solve()
@@ -1174,5 +1363,7 @@ int main(void) {
 "#
             .to_string(),
         },
-    ]
+    ];
+
+    (langs, python_cmd, python_numpy_cmd)
 }

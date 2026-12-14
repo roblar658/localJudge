@@ -4,7 +4,7 @@ use kompress_judge::importer::{
     export_problem_to_json, parse_problems_json_str, parse_test_files, parse_tests_json_str,
     SAMPLE_PROBLEM_JSON_EN, SAMPLE_PROBLEM_JSON_NO, SAMPLE_TESTS_JSON_EN, SAMPLE_TESTS_JSON_NO,
 };
-use kompress_judge::judge::JudgeEngine;
+use kompress_judge::judge::{language_display_label, JudgeEngine};
 use kompress_judge::models::{
     CreateProblemRequest, CreateTestCaseRequest, ProblemTranslation, SeedProblem, SeedTranslation,
     TimingStats, UpdateProblemRequest, UpdateTestCaseRequest,
@@ -253,6 +253,67 @@ fn main() {
     assert_eq!(sub_fe03.verdict, "AC", "FE03 Haar S-Transform failed: {:?}", sub_fe03);
     assert_eq!(sub_fe03.passed_tests, 16);
 
+    // 6c. Test Python 3 + NumPy support end-to-end on real Fourier/FFT problems (FE14 + FM01)!
+    assert_eq!(language_display_label("python_numpy"), "Python + NumPy");
+    assert!(
+        judge.is_language_supported("python_numpy"),
+        "Expected python_numpy to be detected on this system (languages: {:?})",
+        judge.languages()
+    );
+    let fe14_id = db.get_problem_by_code("FE14").unwrap().unwrap();
+    let fe14_numpy = r#"
+import sys
+import numpy as np
+
+tok = sys.stdin.read().split()
+n = int(tok[0])
+x = np.array(tok[1:1 + n], dtype=np.float64)
+spec = np.fft.rfft(x)
+power = np.abs(spec[1:]) ** 2
+print(int(np.argmax(power)) + 1)
+"#;
+    let sub_fe14_np = judge
+        .judge_submission_sync(&db, fe14_id, "python_numpy", fe14_numpy, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_fe14_np.verdict, "AC",
+        "FE14 Python+NumPy failed: {:?}",
+        sub_fe14_np
+    );
+    assert_eq!(sub_fe14_np.passed_tests, 16);
+
+    let fm01_id = db.get_problem_by_code("FM01").unwrap().unwrap();
+    let fm01_numpy = r#"
+import sys
+import numpy as np
+
+tok = sys.stdin.read().split()
+n, m = int(tok[0]), int(tok[1])
+a = np.array(tok[2:2 + n], dtype=np.float64)
+b = np.array(tok[2 + n:2 + n + m], dtype=np.float64)
+out_len = n + m - 1
+sz = 1 << (out_len - 1).bit_length()
+c = np.fft.irfft(np.fft.rfft(a, sz) * np.fft.rfft(b, sz), sz)[:out_len]
+ans = np.rint(c).astype(np.int64)
+sys.stdout.write(" ".join(map(str, ans.tolist())) + "\n")
+"#;
+    let sub_fm01_np = judge
+        .judge_submission_sync(&db, fm01_id, "python_numpy", fm01_numpy, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_fm01_np.verdict, "AC",
+        "FM01 Python+NumPy FFT poly mul failed: {:?}",
+        sub_fm01_np
+    );
+    assert_eq!(sub_fm01_np.passed_tests, 16);
+
+    // Syntax error in python_numpy must produce CE cleanly
+    let sub_np_ce = judge
+        .judge_submission_sync(&db, fe14_id, "python_numpy", "def broken(:\n  pass\n", |_| {})
+        .unwrap();
+    assert_eq!(sub_np_ce.verdict, "CE");
+    assert!(!sub_np_ce.compile_output.is_empty());
+
     // 7. Test Max Code Length (CLE)
     let m01_id = db.get_problem_by_code("M01").unwrap().unwrap();
     let giant_code = format!("fn main() {{ /* {} */ }}", "x".repeat(15_000));
@@ -388,10 +449,10 @@ fn main() {
     // 10. Verify Progress Overview accurately tracks solved vs attempted vs unattempted!
     let ov = db.get_progress_overview().unwrap();
     assert_eq!(ov.total_problems, 121);
-    assert_eq!(ov.solved_problems, 3); // E01 + V08 + FE03
+    assert_eq!(ov.solved_problems, 5); // E01 + V08 + FE03 + FE14 + FM01
     assert_eq!(ov.attempted_problems, 2); // M01 + CUST01
-    assert_eq!(ov.unattempted_problems, 116);
-    assert_eq!(ov.solved_list.len(), 3);
+    assert_eq!(ov.unattempted_problems, 114);
+    assert_eq!(ov.solved_list.len(), 5);
     assert_eq!(ov.attempted_list.len(), 2);
 
     // 11. Verify all 120 built-in English translations + partial-language fallback + JSON templates + editing!

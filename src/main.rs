@@ -109,6 +109,10 @@ fn main() -> eframe::Result<()> {
         .find(|w| w[0] == "--runs")
         .and_then(|w| w[1].parse::<usize>().ok())
         .map(|n| n.clamp(1, 20));
+    let cli_prog_lang = args
+        .windows(2)
+        .find(|w| w[0] == "--prog-lang")
+        .map(|w| w[1].clone());
 
     let base_dir = resolve_base_dir();
     let data_dir = resolve_data_dir(&base_dir);
@@ -176,7 +180,12 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             let mut app = LocalJudgeApp::new(cc, db, judge, data_dir, initial_lang, initial_runs);
-            app.apply_startup_navigation(cli_tab.as_deref(), cli_open.as_deref(), cli_subtab.as_deref());
+            app.apply_startup_navigation(
+                cli_tab.as_deref(),
+                cli_open.as_deref(),
+                cli_subtab.as_deref(),
+                cli_prog_lang.as_deref(),
+            );
             Ok(Box::new(app))
         }),
     )

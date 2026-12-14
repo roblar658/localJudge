@@ -2,6 +2,7 @@ use super::widgets::*;
 use super::{EditLangFields, EditProblemState, EditTestState, LocalJudgeApp, NavTab, WorkspaceSubTab};
 use crate::i18n::{difficulty_label, fallback_language_notice, tr, Lang};
 use crate::importer::{export_problem_to_json, parse_test_files};
+use crate::judge::language_display_label;
 use crate::models::*;
 use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Margin, RichText, Stroke, TextStyle, Vec2};
@@ -1215,7 +1216,7 @@ impl LocalJudgeApp {
 
                 for s in &self.ws_submissions {
                     ui.label(RichText::new(format!("#{}", s.id)).monospace());
-                    ui.label(RichText::new(&s.language).monospace());
+                    ui.label(RichText::new(language_display_label(&s.language)).monospace());
                     verdict_badge(ui, &s.verdict, lang);
                     ui.label(format!("{}/{}", s.passed_tests, s.total_tests));
                     let time_mem = if s.runs_per_test > 1 {
@@ -1262,14 +1263,16 @@ impl LocalJudgeApp {
         card_frame().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let langs = self.judge.languages().to_vec();
-                let cur_name = langs
-                    .iter()
-                    .find(|l| l.id == self.selected_language)
+                let cur_lang_info = langs.iter().find(|l| l.id == self.selected_language);
+                let cur_name = cur_lang_info
                     .map(|l| l.name.clone())
                     .unwrap_or_else(|| self.selected_language.clone());
+                let cur_version = cur_lang_info
+                    .map(|l| l.version.clone())
+                    .unwrap_or_default();
 
                 let mut lang_changed = false;
-                egui::ComboBox::from_id_salt("lang_select")
+                let lang_cb = egui::ComboBox::from_id_salt("lang_select")
                     .selected_text(cur_name)
                     .show_ui(ui, |ui| {
                         for l in &langs {
@@ -1283,15 +1286,21 @@ impl LocalJudgeApp {
                                 )
                             };
                             ui.add_enabled_ui(l.available, |ui| {
-                                if ui
-                                    .selectable_value(&mut self.selected_language, l.id.clone(), label)
-                                    .changed()
-                                {
+                                let r = ui.selectable_value(
+                                    &mut self.selected_language,
+                                    l.id.clone(),
+                                    label,
+                                );
+                                if r.changed() {
                                     lang_changed = true;
                                 }
+                                r.on_hover_text(&l.version);
                             });
                         }
                     });
+                if !cur_version.is_empty() {
+                    lang_cb.response.on_hover_text(cur_version);
+                }
                 if lang_changed {
                     self.load_draft_for_current();
                 }
@@ -1359,7 +1368,21 @@ impl LocalJudgeApp {
                                 if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                                     let mapped = match ext.to_lowercase().as_str() {
                                         "rs" => Some("rust"),
-                                        "py" => Some("python"),
+                                        "py" => {
+                                            let uses_numpy = content.contains("import numpy")
+                                                || content.contains("from numpy");
+                                            if uses_numpy
+                                                && self.judge.is_language_supported("python_numpy")
+                                            {
+                                                Some("python_numpy")
+                                            } else if self.selected_language == "python_numpy"
+                                                && self.judge.is_language_supported("python_numpy")
+                                            {
+                                                Some("python_numpy")
+                                            } else {
+                                                Some("python")
+                                            }
+                                        }
                                         "cpp" | "cc" | "cxx" => Some("cpp"),
                                         "c" => Some("c"),
                                         _ => None,
