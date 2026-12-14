@@ -14,8 +14,8 @@ Search and filter across all 60 compression problems by difficulty, category, so
 
 ![LocalJudge Problems View (English)](docs/screenshots/problems_en.png)
 
-### Workspace & Sequential Judging
-Split-pane problem statement and code editor (Rust, Python, C++, C) with real-time sequential execution that stops immediately on the first failing test, per-test status chips, and peak time / memory / code-length metrics.
+### Workspace & Sequential Judging (with Multi-Run Timing Statistics)
+Split-pane problem statement and code editor (Rust, Python, C++, C) with real-time sequential execution that stops immediately on the first failing test, configurable multi-run benchmarking (`1×`–`10×` runs per test), per-test `N× runs` badges, and full timing statistics (**Median**, **Mean**, **StdDev σ**, **Min/Max**, **Spread Δ**, **p95**, **IQR**, **CV%**, visual range bars, and all individual run timings).
 
 ![LocalJudge Workspace & Test Results](docs/screenshots/workspace_en.png)
 
@@ -44,6 +44,7 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
   - Compiles & runs **Rust**, **Python 3**, **C++ 20**, and **C 17** (`CE` on compile failure).
   - Runs tests strictly sequentially (`#1, #2, #3, ...`) and **immediately stops** remaining tests (`SKIPPED`) on the first failure (`WA`, `TLE`, `MLE`, `RE`).
   - Enforces per-test **time limits** (ms) and per-test **memory limits** (MB via Windows Job Objects).
+  - **Multi-run Timing Statistics (`1×`–`10×` runs/test, default `3×`):** Runs each passing test multiple times with microsecond precision to report **Median**, **Mean**, **StdDev (σ)**, **Min/Max**, **Spread (Δ)**, **p95**, **IQR**, **CV%** stability rating, a visual range bar, and every individual run's execution time — clearly badged (`3× runs` / `5× runs`) on every test.
 - **60 AI-Generated Compression Problems (960 Verified Tests):**
   - **20 Easy**, **20 Medium**, and **20 Hard** compression challenges (RLE, Delta, ZigZag, Varint, Huffman, LZ77/LZSS/LZW, BWT, MTF, Arithmetic Coding, rANS, Wavelet/PNG filters, Optimal Parsing, and more) with motivating stories.
   - All 60 built-in problems are clearly marked as **AI-generated** and cross-verified against reference solutions in Rust, with 16 tests per problem (960 tests total) and full **English + Norwegian** text.
@@ -59,7 +60,7 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
 
 Download and run the standalone Windows installer included in this repository:
 
-- **[`installer/LocalJudge-Setup-1.2.0.msi`](installer/LocalJudge-Setup-1.2.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
+- **[`installer/LocalJudge-Setup-1.3.0.msi`](installer/LocalJudge-Setup-1.3.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
 
 When installed in `Program Files`, LocalJudge automatically stores your SQLite database (`local_judge.db`), code drafts (`drafts.json`), language settings (`settings.json`), and sandbox runs in `%LOCALAPPDATA%\LocalJudge\data`.
 

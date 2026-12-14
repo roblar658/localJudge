@@ -1218,15 +1218,25 @@ impl LocalJudgeApp {
                     ui.label(RichText::new(&s.language).monospace());
                     verdict_badge(ui, &s.verdict, lang);
                     ui.label(format!("{}/{}", s.passed_tests, s.total_tests));
-                    ui.label(
-                        RichText::new(format!(
+                    let time_mem = if s.runs_per_test > 1 {
+                        format!(
+                            "{} ms ({}×) · {}",
+                            s.max_time_ms_used,
+                            s.runs_per_test,
+                            fmt_mem(s.max_memory_kb_used)
+                        )
+                    } else {
+                        format!(
                             "{} ms · {}",
                             s.max_time_ms_used,
                             fmt_mem(s.max_memory_kb_used)
-                        ))
-                        .monospace()
-                        .size(12.2)
-                        .color(THEME.muted),
+                        )
+                    };
+                    ui.label(
+                        RichText::new(time_mem)
+                            .monospace()
+                            .size(12.2)
+                            .color(THEME.muted),
                     );
                     if ui.small_button(tr(lang, "View", "Vis")).clicked() {
                         inspect_id = Some(s.id);
@@ -1284,6 +1294,38 @@ impl LocalJudgeApp {
                     });
                 if lang_changed {
                     self.load_draft_for_current();
+                }
+
+                // Multi-run timing repetitions selector
+                let mut chosen_runs = self.runs_per_test;
+                let runs_sel_text = match lang {
+                    Lang::En => format!("Runs: {}×", chosen_runs),
+                    Lang::No => format!("Kjøringer: {}×", chosen_runs),
+                };
+                let runs_tip = tr(
+                    lang,
+                    "Runs each passing test N times to measure median, mean, std dev (σ), min/max, p95, IQR, and variance (CV%). Failing tests still stop immediately.",
+                    "Kjører hver godkjent test N ganger for å måle median, snitt, standardavvik (σ), min/maks, p95, IQR og variasjon (CV%). Feilende tester stopper fortsatt umiddelbart.",
+                );
+                egui::ComboBox::from_id_salt("runs_per_test_select")
+                    .selected_text(runs_sel_text)
+                    .width(108.0)
+                    .show_ui(ui, |ui| {
+                        let opts: &[(usize, &str, &str)] = &[
+                            (1, "1× (Single)", "1× (Enkel)"),
+                            (3, "3× (Default)", "3× (Standard)"),
+                            (5, "5× (Detailed)", "5× (Detaljert)"),
+                            (7, "7× (Precise)", "7× (Presis)"),
+                            (10, "10× (Benchmark)", "10× (Benchmark)"),
+                        ];
+                        for &(n, lbl_en, lbl_no) in opts {
+                            ui.selectable_value(&mut chosen_runs, n, tr(lang, lbl_en, lbl_no));
+                        }
+                    })
+                    .response
+                    .on_hover_text(runs_tip);
+                if chosen_runs != self.runs_per_test {
+                    self.set_runs_per_test(chosen_runs);
                 }
 
                 if ui
@@ -1363,7 +1405,7 @@ impl LocalJudgeApp {
 
             ui.add_space(7.0);
 
-            let editor_h = (avail_h * 0.35).clamp(180.0, 300.0);
+            let editor_h = (avail_h * 0.25).clamp(145.0, 195.0);
             egui::Frame::new()
                 .fill(THEME.inset)
                 .stroke(Stroke::new(1.0_f32, THEME.border))
@@ -1494,11 +1536,25 @@ impl LocalJudgeApp {
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(tr(
-                        lang,
-                        "· Runs in order, stops immediately on first failure",
-                        "· Kjøres i rekkefølge, stopper ved første feil",
-                    ))
+                    RichText::new(if self.runs_per_test > 1 {
+                        match lang {
+                            Lang::En => format!(
+                                "· Sequential, stops on first failure · {}× runs/test (median, mean, σ, variance)",
+                                self.runs_per_test
+                            ),
+                            Lang::No => format!(
+                                "· Sekvensiell, stopper ved første feil · {}× kjøringer/test (median, snitt, σ, variasjon)",
+                                self.runs_per_test
+                            ),
+                        }
+                    } else {
+                        tr(
+                            lang,
+                            "· Runs in order, stops immediately on first failure (1× run/test)",
+                            "· Kjøres i rekkefølge, stopper ved første feil (1× kjøring/test)",
+                        )
+                        .to_string()
+                    })
                     .size(12.2)
                     .color(THEME.muted),
                 );
@@ -1530,11 +1586,20 @@ impl LocalJudgeApp {
                         .live_test_rows
                         .iter()
                         .map(|r| {
-                            (
-                                r.test_order,
-                                r.status.as_str(),
-                                format!("Test #{}: {} ({} ms)", r.test_order, r.test_name, r.time_ms),
-                            )
+                            let tip = if r.timing.runs > 1 {
+                                format!(
+                                    "Test #{}: {} ({}× — med {}, mean {} ± {})",
+                                    r.test_order,
+                                    r.test_name,
+                                    r.timing.runs,
+                                    fmt_ms_us(r.timing.median_us),
+                                    fmt_ms_us(r.timing.mean_us),
+                                    fmt_ms_us(r.timing.stddev_us)
+                                )
+                            } else {
+                                format!("Test #{}: {} ({} ms)", r.test_order, r.test_name, r.time_ms)
+                            };
+                            (r.test_order, r.status.as_str(), tip)
                         })
                         .collect();
                     render_test_chip_strip(ui, &chips);

@@ -7,7 +7,7 @@ use kompress_judge::importer::{
 use kompress_judge::judge::JudgeEngine;
 use kompress_judge::models::{
     CreateProblemRequest, CreateTestCaseRequest, ProblemTranslation, SeedProblem, SeedTranslation,
-    UpdateProblemRequest, UpdateTestCaseRequest,
+    TimingStats, UpdateProblemRequest, UpdateTestCaseRequest,
 };
 use std::collections::HashMap;
 use std::io::Write;
@@ -477,6 +477,58 @@ fn main() {
     assert_eq!(reparsed[0].title, "Updated RLE Challenge");
     assert_eq!(reparsed[0].translations.as_ref().unwrap().len(), 2);
     assert_eq!(reparsed[0].tests.as_ref().unwrap().len(), 5);
+
+    // 12. Verify TimingStats math + multi-run judging (5x runs on AC, immediate 1-run stop on WA!)
+    let ts_math = TimingStats::from_samples_us(vec![10_000, 12_000, 14_000, 16_000, 28_000]);
+    assert_eq!(ts_math.runs, 5);
+    assert_eq!(ts_math.min_us, 10_000);
+    assert_eq!(ts_math.max_us, 28_000);
+    assert!((ts_math.mean_us - 16_000.0).abs() < 1e-6);
+    assert!((ts_math.median_us - 14_000.0).abs() < 1e-6);
+    assert!((ts_math.iqr_us - 4_000.0).abs() < 1e-6);
+    assert!(ts_math.stddev_us > 7000.0 && ts_math.stddev_us < 7200.0);
+    assert!(ts_math.cv_pct > 40.0);
+
+    let ts_even = TimingStats::from_samples_us(vec![10_000, 20_000, 30_000, 40_000]);
+    assert!((ts_even.median_us - 25_000.0).abs() < 1e-6);
+
+    let mut phases: Vec<String> = Vec::new();
+    let sub_multi = judge
+        .judge_submission_sync_full(&db, e01_id, "rust", e01_rust, Lang::En, 5, |ev| {
+            if let kompress_judge::judge::JudgeEvent::Phase(p) = ev {
+                phases.push(p);
+            }
+        })
+        .unwrap();
+    assert_eq!(sub_multi.verdict, "AC");
+    assert_eq!(sub_multi.runs_per_test, 5);
+    assert_eq!(sub_multi.passed_tests, 16);
+    assert!(phases.iter().any(|p| p.contains("(run 5/5)")));
+    for tr in &sub_multi.test_results {
+        assert_eq!(tr.status, "AC");
+        assert_eq!(tr.timing.runs, 5);
+        assert_eq!(tr.timing.samples_us.len(), 5);
+        assert!(tr.timing.min_us <= tr.timing.max_us);
+        assert!(tr.timing.median_us >= tr.timing.min_us as f64);
+        assert!(tr.timing.median_us <= tr.timing.max_us as f64);
+        assert!(tr.timing.stddev_us >= 0.0);
+    }
+
+    // Reload from SQLite and verify exact timing samples round-tripped cleanly
+    let reloaded_multi = db.get_submission_lang(sub_multi.id, Lang::En).unwrap().unwrap();
+    assert_eq!(reloaded_multi.runs_per_test, 5);
+    assert_eq!(reloaded_multi.test_results[0].timing.samples_us, sub_multi.test_results[0].timing.samples_us);
+
+    // Multi-run on a failing submission MUST stop immediately on first failure (only 1 sample on failing test, 0 on skipped!)
+    let sub_multi_fail = judge
+        .judge_submission_sync_full(&db, e01_id, "rust", "fn main() { println!(\"WRONG\"); }", Lang::En, 5, |_| {})
+        .unwrap();
+    assert_eq!(sub_multi_fail.verdict, "WA");
+    assert_eq!(sub_multi_fail.runs_per_test, 5);
+    assert_eq!(sub_multi_fail.stopped_at_test, Some(1));
+    assert_eq!(sub_multi_fail.test_results[0].timing.runs, 1);
+    assert_eq!(sub_multi_fail.test_results[1].status, "SKIPPED");
+    assert_eq!(sub_multi_fail.test_results[1].timing.runs, 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,6 @@
 use crate::db::{truncate_str, Database};
 use crate::i18n::{tr, verdict_label, Lang};
-use crate::models::{LanguageInfo, SubmissionDetail, TestCase};
+use crate::models::{LanguageInfo, SubmissionDetail, TestCase, TimingStats};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,6 +28,7 @@ pub enum JudgeEvent {
         status: String,
         time_ms: i64,
         memory_kb: i64,
+        timing: TimingStats,
         message: String,
     },
     Finished(Result<SubmissionDetail, String>),
@@ -44,6 +45,7 @@ pub struct JudgeEngine {
 pub struct SingleRunResult {
     pub status: String, // AC, WA, TLE, MLE, RE
     pub time_ms: i64,
+    pub time_us: i64,
     pub memory_kb: i64,
     pub actual_output: String,
     pub stderr_output: String,
@@ -77,7 +79,7 @@ impl JudgeEngine {
         source_code: &str,
         on_event: impl FnMut(JudgeEvent),
     ) -> Result<SubmissionDetail, String> {
-        self.judge_submission_sync_lang(db, problem_id, language, source_code, Lang::En, on_event)
+        self.judge_submission_sync_full(db, problem_id, language, source_code, Lang::En, 1, on_event)
     }
 
     pub fn judge_submission_sync_lang(
@@ -87,8 +89,23 @@ impl JudgeEngine {
         language: &str,
         source_code: &str,
         ui_lang: Lang,
+        on_event: impl FnMut(JudgeEvent),
+    ) -> Result<SubmissionDetail, String> {
+        self.judge_submission_sync_full(db, problem_id, language, source_code, ui_lang, 1, on_event)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn judge_submission_sync_full(
+        &self,
+        db: &Database,
+        problem_id: i64,
+        language: &str,
+        source_code: &str,
+        ui_lang: Lang,
+        runs_per_test: usize,
         mut on_event: impl FnMut(JudgeEvent),
     ) -> Result<SubmissionDetail, String> {
+        let runs = runs_per_test.clamp(1, 20);
         let problem = db
             .get_problem_lang(problem_id, ui_lang)
             .map_err(|e| e.to_string())?
@@ -115,7 +132,7 @@ impl JudgeEngine {
 
         let total_tests = tests.len() as i64;
         let submission_id = db
-            .create_submission(problem_id, language, source_code, total_tests)
+            .create_submission_with_runs(problem_id, language, source_code, total_tests, runs as i64)
             .map_err(|e| e.to_string())?;
 
         // 1. Check max code length FIRST
@@ -219,26 +236,63 @@ impl JudgeEngine {
         let mut stopped_at: Option<i64> = None;
 
         for (idx, tc) in tests.iter().enumerate() {
-            on_event(JudgeEvent::Phase(match ui_lang {
-                Lang::En => format!("Running test #{} of {}: {}...", tc.test_order, total_tests, tc.name),
-                Lang::No => format!("Kjører test #{} av {}: {}...", tc.test_order, total_tests, tc.name),
-            }));
+            let mut samples_us: Vec<i64> = Vec::with_capacity(runs);
+            let mut peak_mem_kb: i64 = 0;
+            let mut last_result: Option<SingleRunResult> = None;
 
-            let result = run_single_test(
-                &compiled.program,
-                &compiled.args,
-                &run_dir,
-                tc,
-                problem.max_time_ms,
-                problem.max_memory_mb,
-                ui_lang,
-            );
+            for run_idx in 1..=runs {
+                on_event(JudgeEvent::Phase(if runs > 1 {
+                    match ui_lang {
+                        Lang::En => format!(
+                            "Running test #{} of {} (run {}/{}): {}...",
+                            tc.test_order, total_tests, run_idx, runs, tc.name
+                        ),
+                        Lang::No => format!(
+                            "Kjører test #{} av {} (kjøring {}/{}): {}...",
+                            tc.test_order, total_tests, run_idx, runs, tc.name
+                        ),
+                    }
+                } else {
+                    match ui_lang {
+                        Lang::En => format!("Running test #{} of {}: {}...", tc.test_order, total_tests, tc.name),
+                        Lang::No => format!("Kjører test #{} av {}: {}...", tc.test_order, total_tests, tc.name),
+                    }
+                }));
 
-            if result.time_ms > max_time_used {
-                max_time_used = result.time_ms;
+                let res = run_single_test(
+                    &compiled.program,
+                    &compiled.args,
+                    &run_dir,
+                    tc,
+                    problem.max_time_ms,
+                    problem.max_memory_mb,
+                    ui_lang,
+                );
+
+                samples_us.push(res.time_us);
+                if res.memory_kb > peak_mem_kb {
+                    peak_mem_kb = res.memory_kb;
+                }
+                let ok = res.status == "AC";
+                last_result = Some(res);
+                if !ok {
+                    break;
+                }
             }
-            if result.memory_kb > max_memory_used {
-                max_memory_used = result.memory_kb;
+
+            let result = last_result.unwrap();
+            let timing = TimingStats::from_samples_us(samples_us);
+            let rep_time_ms = if result.status == "AC" {
+                timing.median_ms_rounded()
+            } else {
+                result.time_ms
+            };
+
+            if rep_time_ms > max_time_used {
+                max_time_used = rep_time_ms;
+            }
+            if peak_mem_kb > max_memory_used {
+                max_memory_used = peak_mem_kb;
             }
 
             let stored_actual = if tc.is_sample || result.status != "AC" {
@@ -248,12 +302,13 @@ impl JudgeEngine {
             };
             let stored_stderr = truncate_str(&result.stderr_output, 2000);
 
-            db.insert_submission_test_result(
+            db.insert_submission_test_result_with_samples(
                 submission_id,
                 tc,
                 &result.status,
-                result.time_ms,
-                result.memory_kb,
+                rep_time_ms,
+                &timing.samples_us,
+                peak_mem_kb,
                 &stored_actual,
                 &stored_stderr,
                 &result.message,
@@ -265,8 +320,9 @@ impl JudgeEngine {
                 test_name: tc.name.clone(),
                 is_sample: tc.is_sample,
                 status: result.status.clone(),
-                time_ms: result.time_ms,
-                memory_kb: result.memory_kb,
+                time_ms: rep_time_ms,
+                memory_kb: peak_mem_kb,
+                timing,
                 message: result.message.clone(),
             });
 
@@ -288,11 +344,12 @@ impl JudgeEngine {
                     ),
                 };
                 for skipped_tc in &tests[idx + 1..] {
-                    db.insert_submission_test_result(
+                    db.insert_submission_test_result_with_samples(
                         submission_id,
                         skipped_tc,
                         "SKIPPED",
                         0,
+                        &[],
                         0,
                         "",
                         "",
@@ -306,6 +363,7 @@ impl JudgeEngine {
                         status: "SKIPPED".to_string(),
                         time_ms: 0,
                         memory_kb: 0,
+                        timing: TimingStats::default(),
                         message: skip_msg.clone(),
                     });
                 }
@@ -541,6 +599,7 @@ pub fn run_single_test(
             return SingleRunResult {
                 status: "RE".to_string(),
                 time_ms: 0,
+                time_us: 0,
                 memory_kb: 0,
                 actual_output: String::new(),
                 stderr_output: e.to_string(),
@@ -593,6 +652,7 @@ pub fn run_single_test(
     let mut memory_exceeded = false;
     let mut peak_memory_bytes: usize = 0;
 
+    let finish_us;
     let exit_status = loop {
         #[cfg(windows)]
         {
@@ -602,6 +662,7 @@ pub fn run_single_test(
             }
             if peak_memory_bytes > max_mem_bytes {
                 memory_exceeded = true;
+                finish_us = start.elapsed().as_micros() as i64;
                 if let Some(ref jg) = job_guard {
                     jg.terminate();
                 }
@@ -612,6 +673,7 @@ pub fn run_single_test(
 
         match child.try_wait() {
             Ok(Some(status)) => {
+                finish_us = start.elapsed().as_micros() as i64;
                 #[cfg(windows)]
                 {
                     let final_peak = query_peak_memory_bytes(&child, job_guard.as_ref());
@@ -622,8 +684,10 @@ pub fn run_single_test(
                 break Some(status);
             }
             Ok(None) => {
-                if start.elapsed() > timeout {
+                let elapsed_now = start.elapsed();
+                if elapsed_now > timeout {
                     timed_out = true;
+                    finish_us = elapsed_now.as_micros() as i64;
                     #[cfg(windows)]
                     if let Some(ref jg) = job_guard {
                         jg.terminate();
@@ -631,16 +695,22 @@ pub fn run_single_test(
                     let _ = child.kill();
                     break child.wait().ok();
                 }
-                std::thread::sleep(Duration::from_millis(3));
+                if elapsed_now < Duration::from_millis(2) {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
             Err(_) => {
+                finish_us = start.elapsed().as_micros() as i64;
                 let _ = child.kill();
                 break None;
             }
         }
     };
 
-    let elapsed_ms = start.elapsed().as_millis() as i64;
+    let elapsed_us = finish_us;
+    let elapsed_ms = ((elapsed_us as f64) / 1000.0).round() as i64;
     let _ = stdin_thread.join();
     let actual_output = stdout_thread.join().unwrap_or_default();
     let stderr_output = stderr_thread.join().unwrap_or_default();
@@ -695,6 +765,7 @@ pub fn run_single_test(
         return SingleRunResult {
             status: "MLE".to_string(),
             time_ms: elapsed_ms,
+            time_us: elapsed_us,
             memory_kb,
             actual_output,
             stderr_output,
@@ -702,10 +773,12 @@ pub fn run_single_test(
         };
     }
 
-    if timed_out || elapsed_ms > max_time_ms {
+    if timed_out || elapsed_us > max_time_ms.saturating_mul(1000) {
+        let clamped_us = elapsed_us.max(max_time_ms.saturating_mul(1000));
         return SingleRunResult {
             status: "TLE".to_string(),
             time_ms: elapsed_ms.max(max_time_ms),
+            time_us: clamped_us,
             memory_kb,
             actual_output,
             stderr_output,
@@ -728,6 +801,7 @@ pub fn run_single_test(
                 Ok(()) => SingleRunResult {
                     status: "AC".to_string(),
                     time_ms: elapsed_ms,
+                    time_us: elapsed_us,
                     memory_kb,
                     actual_output,
                     stderr_output,
@@ -736,6 +810,7 @@ pub fn run_single_test(
                 Err(diff_msg) => SingleRunResult {
                     status: "WA".to_string(),
                     time_ms: elapsed_ms,
+                    time_us: elapsed_us,
                     memory_kb,
                     actual_output,
                     stderr_output,
@@ -751,6 +826,7 @@ pub fn run_single_test(
             SingleRunResult {
                 status: "RE".to_string(),
                 time_ms: elapsed_ms,
+                time_us: elapsed_us,
                 memory_kb,
                 actual_output,
                 stderr_output,
@@ -763,6 +839,7 @@ pub fn run_single_test(
         None => SingleRunResult {
             status: "RE".to_string(),
             time_ms: elapsed_ms,
+            time_us: elapsed_us,
             memory_kb,
             actual_output,
             stderr_output,

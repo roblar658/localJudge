@@ -101,6 +101,11 @@ fn main() -> eframe::Result<()> {
         .windows(2)
         .find(|w| w[0] == "--subtab")
         .map(|w| w[1].clone());
+    let cli_runs = args
+        .windows(2)
+        .find(|w| w[0] == "--runs")
+        .and_then(|w| w[1].parse::<usize>().ok())
+        .map(|n| n.clamp(1, 20));
 
     let base_dir = resolve_base_dir();
     let data_dir = resolve_data_dir(&base_dir);
@@ -108,8 +113,16 @@ fn main() -> eframe::Result<()> {
 
     let settings_path = data_dir.join("settings.json");
     let mut settings = AppSettings::load(&settings_path);
+    let mut settings_dirty = false;
     if let Some(l) = cli_lang {
         settings.language = l;
+        settings_dirty = true;
+    }
+    if let Some(r) = cli_runs {
+        settings.runs_per_test = r;
+        settings_dirty = true;
+    }
+    if settings_dirty {
         settings.save(&settings_path);
     }
 
@@ -149,11 +162,12 @@ fn main() -> eframe::Result<()> {
     };
 
     let initial_lang = settings.language;
+    let initial_runs = settings.runs_per_test;
     eframe::run_native(
         "LocalJudge",
         native_options,
         Box::new(move |cc| {
-            let mut app = LocalJudgeApp::new(cc, db, judge, data_dir, initial_lang);
+            let mut app = LocalJudgeApp::new(cc, db, judge, data_dir, initial_lang, initial_runs);
             app.apply_startup_navigation(cli_tab.as_deref(), cli_open.as_deref(), cli_subtab.as_deref());
             Ok(Box::new(app))
         }),

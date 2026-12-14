@@ -218,6 +218,7 @@ pub struct LocalJudgeApp {
     pub(super) drafts_file: PathBuf,
     pub(super) settings_file: PathBuf,
     pub(super) lang: Lang,
+    pub(super) runs_per_test: usize,
     pub(super) tab: NavTab,
 
     // Cached data
@@ -282,6 +283,7 @@ impl LocalJudgeApp {
         judge: JudgeEngine,
         data_dir: PathBuf,
         initial_lang: Lang,
+        initial_runs_per_test: usize,
     ) -> Self {
         install_native_fonts(&cc.egui_ctx);
         configure_dark_theme(&cc.egui_ctx);
@@ -306,6 +308,7 @@ impl LocalJudgeApp {
             drafts_file,
             settings_file,
             lang: initial_lang,
+            runs_per_test: initial_runs_per_test.clamp(1, 20),
             tab: NavTab::Problems,
             problems: Vec::new(),
             all_problems_count: (0, 0, 0, 0),
@@ -397,7 +400,11 @@ impl LocalJudgeApp {
             return;
         }
         self.lang = new_lang;
-        AppSettings { language: new_lang }.save(&self.settings_file);
+        AppSettings {
+            language: new_lang,
+            runs_per_test: self.runs_per_test,
+        }
+        .save(&self.settings_file);
         self.filter_category = "All".to_string();
         if self.create_form.title.is_empty() && self.create_form.description.is_empty() {
             self.create_form.language = new_lang;
@@ -412,6 +419,19 @@ impl LocalJudgeApp {
             let sid = sub.id;
             self.inspected_submission = self.db.get_submission_lang(sid, new_lang).ok().flatten();
         }
+    }
+
+    pub(super) fn set_runs_per_test(&mut self, runs: usize) {
+        let clamped = runs.clamp(1, 20);
+        if self.runs_per_test == clamped {
+            return;
+        }
+        self.runs_per_test = clamped;
+        AppSettings {
+            language: self.lang,
+            runs_per_test: clamped,
+        }
+        .save(&self.settings_file);
     }
 
     pub(super) fn set_ok(&mut self, msg: impl Into<String>) {
@@ -607,15 +627,24 @@ impl LocalJudgeApp {
         let judge = self.judge.clone();
         let lang_code = self.selected_language.clone();
         let code = self.code_text.clone();
+        let runs_per_test = self.runs_per_test;
         let egui_ctx = ctx.clone();
 
         std::thread::spawn(move || {
             let tx_ev = tx.clone();
             let ctx_ev = egui_ctx.clone();
-            let res = judge.judge_submission_sync_lang(&db, pid, &lang_code, &code, ui_lang, |ev| {
-                let _ = tx_ev.send(ev);
-                ctx_ev.request_repaint();
-            });
+            let res = judge.judge_submission_sync_full(
+                &db,
+                pid,
+                &lang_code,
+                &code,
+                ui_lang,
+                runs_per_test,
+                |ev| {
+                    let _ = tx_ev.send(ev);
+                    ctx_ev.request_repaint();
+                },
+            );
             let _ = tx.send(JudgeEvent::Finished(res));
             egui_ctx.request_repaint();
         });
@@ -634,6 +663,7 @@ impl LocalJudgeApp {
                         status,
                         time_ms,
                         memory_kb,
+                        timing,
                         message,
                     } => {
                         self.live_test_rows.push(LiveTestRow {
@@ -643,6 +673,7 @@ impl LocalJudgeApp {
                             status,
                             time_ms,
                             memory_kb,
+                            timing,
                             message,
                         });
                     }
@@ -913,8 +944,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.2.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.2.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.3.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.3.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),
@@ -2366,7 +2397,12 @@ impl LocalJudgeApp {
                                     String::new()
                                 };
                                 ui.label(format!("{}/{}{}", s.passed_tests, s.total_tests, stop_txt));
-                                ui.label(RichText::new(format!("{} ms", s.max_time_ms_used)).monospace());
+                                let time_lbl = if s.runs_per_test > 1 {
+                                    format!("{} ms ({}×)", s.max_time_ms_used, s.runs_per_test)
+                                } else {
+                                    format!("{} ms", s.max_time_ms_used)
+                                };
+                                ui.label(RichText::new(time_lbl).monospace());
                                 ui.label(RichText::new(fmt_mem(s.max_memory_kb_used)).monospace());
                                 ui.label(RichText::new(format!("{} B", s.code_length)).monospace());
                                 if ui.small_button(tr(lang, "View", "Vis")).clicked() {

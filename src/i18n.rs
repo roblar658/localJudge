@@ -48,18 +48,35 @@ impl Lang {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn default_runs_per_test() -> usize {
+    3
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
     pub language: Lang,
+    #[serde(default = "default_runs_per_test")]
+    pub runs_per_test: usize,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: Lang::En,
+            runs_per_test: default_runs_per_test(),
+        }
+    }
 }
 
 impl AppSettings {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let mut s: Self = std::fs::read_to_string(path)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .and_then(|txt| serde_json::from_str(&txt).ok())
+            .unwrap_or_default();
+        s.runs_per_test = s.runs_per_test.clamp(1, 20);
+        s
     }
 
     pub fn save(&self, path: &Path) {

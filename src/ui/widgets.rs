@@ -1,5 +1,5 @@
 use crate::i18n::{difficulty_label, problem_lang_pill, status_label, tr, verdict_label, Lang};
-use crate::models::SubmissionDetail;
+use crate::models::{SubmissionDetail, TimingStats};
 use eframe::egui;
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText,
@@ -14,6 +14,7 @@ pub(super) struct LiveTestRow {
     pub status: String,
     pub time_ms: i64,
     pub memory_kb: i64,
+    pub timing: TimingStats,
     pub message: String,
 }
 
@@ -543,9 +544,30 @@ pub(super) fn render_live_row(ui: &mut egui::Ui, r: &LiveTestRow, lang: Lang) {
                         THEME.accent,
                     );
                 }
+                if r.status != "SKIPPED" && r.timing.runs > 1 {
+                    let runs_pill = match lang {
+                        Lang::En => format!("{}× runs", r.timing.runs),
+                        Lang::No => format!("{}× kjøringer", r.timing.runs),
+                    };
+                    badge_outline(ui, &runs_pill, THEME.accent_text, THEME.accent_soft, THEME.accent);
+                }
                 if r.status != "SKIPPED" {
+                    let timing_str = if r.timing.runs > 1 {
+                        format!(
+                            "(med {} · {} {} ± {} · {})",
+                            fmt_ms_us(r.timing.median_us),
+                            tr(lang, "mean", "snitt"),
+                            fmt_ms_us(r.timing.mean_us),
+                            fmt_ms_us(r.timing.stddev_us),
+                            fmt_mem(r.memory_kb)
+                        )
+                    } else if r.timing.runs == 1 {
+                        format!("({} · {})", fmt_ms_us(r.timing.median_us), fmt_mem(r.memory_kb))
+                    } else {
+                        format!("({} ms · {})", r.time_ms, fmt_mem(r.memory_kb))
+                    };
                     ui.label(
-                        RichText::new(format!("({} ms · {})", r.time_ms, fmt_mem(r.memory_kb)))
+                        RichText::new(timing_str)
                             .monospace()
                             .size(12.0)
                             .color(msg_col),
@@ -560,6 +582,153 @@ pub(super) fn render_live_row(ui: &mut egui::Ui, r: &LiveTestRow, lang: Lang) {
     ui.add_space(5.0);
 }
 
+fn render_timing_range_bar(
+    ui: &mut egui::Ui,
+    timing: &TimingStats,
+    max_time_ms: i64,
+) {
+    let limit_us = (max_time_ms.max(1) as f64) * 1000.0;
+    let bar_w = 104.0_f32;
+    let bar_h = 10.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(bar_w, bar_h), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(4),
+            THEME.inset,
+            Stroke::new(1.0_f32, THEME.border),
+            egui::StrokeKind::Inside,
+        );
+        let min_f = ((timing.min_us as f64) / limit_us).clamp(0.0, 1.0) as f32;
+        let max_f = ((timing.max_us as f64) / limit_us).clamp(0.0, 1.0) as f32;
+        let med_f = (timing.median_us / limit_us).clamp(0.0, 1.0) as f32;
+
+        let inner_w = (rect.width() - 4.0).max(1.0);
+        let x0 = rect.left() + 2.0 + min_f * inner_w;
+        let x1 = (rect.left() + 2.0 + max_f * inner_w).max(x0 + 3.0).min(rect.right() - 2.0);
+        let xm = (rect.left() + 2.0 + med_f * inner_w).clamp(rect.left() + 2.0, rect.right() - 2.0);
+
+        let range_col = if max_f > 0.85 {
+            THEME.red_border
+        } else if max_f > 0.6 {
+            THEME.amber_border
+        } else {
+            THEME.green_border
+        };
+        let range_rect = egui::Rect::from_min_max(
+            egui::pos2(x0, rect.top() + 2.0),
+            egui::pos2(x1, rect.bottom() - 2.0),
+        );
+        p.rect_filled(range_rect, CornerRadius::same(2), range_col);
+        p.line_segment(
+            [egui::pos2(xm, rect.top() + 1.0), egui::pos2(xm, rect.bottom() - 1.0)],
+            Stroke::new(2.0_f32, Color32::WHITE),
+        );
+    }
+    resp.on_hover_text(format!(
+        "Min {}  |  Median {}  |  Max {}  (limit {} ms)",
+        fmt_ms_us(timing.min_us as f64),
+        fmt_ms_us(timing.median_us),
+        fmt_ms_us(timing.max_us as f64),
+        max_time_ms
+    ));
+}
+
+fn render_timing_breakdown(
+    ui: &mut egui::Ui,
+    timing: &TimingStats,
+    max_time_ms: i64,
+    lang: Lang,
+) {
+    if timing.runs < 2 {
+        return;
+    }
+    ui.add_space(5.0);
+    egui::Frame::new()
+        .fill(THEME.inset)
+        .stroke(Stroke::new(1.0_f32, THEME.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(9, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let stats_line = format!(
+                "{} {}  ·  {} {}  ·  σ ±{}  ·  Min {}  ·  {} {}  ·  Δ {}  ·  p95 {}  ·  IQR {}",
+                tr(lang, "Median", "Median"),
+                fmt_ms_us(timing.median_us),
+                tr(lang, "Mean", "Snitt"),
+                fmt_ms_us(timing.mean_us),
+                fmt_ms_us(timing.stddev_us),
+                fmt_ms_us(timing.min_us as f64),
+                tr(lang, "Max", "Maks"),
+                fmt_ms_us(timing.max_us as f64),
+                fmt_ms_us(timing.range_us() as f64),
+                fmt_ms_us(timing.p95_us),
+                fmt_ms_us(timing.iqr_us),
+            );
+            ui.label(
+                RichText::new(stats_line)
+                    .monospace()
+                    .size(11.6)
+                    .color(THEME.text_secondary),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                render_timing_range_bar(ui, timing, max_time_ms);
+
+                // Stability pill based on Coefficient of Variation (CV%)
+                let (stab_lbl, fg, bg, brd) = if timing.cv_pct < 10.0 {
+                    (
+                        match lang {
+                            Lang::En => format!("Stable · CV {:.1}%", timing.cv_pct),
+                            Lang::No => format!("Stabil · CV {:.1}%", timing.cv_pct),
+                        },
+                        THEME.green_text,
+                        THEME.green_bg,
+                        THEME.green_border,
+                    )
+                } else if timing.cv_pct < 25.0 {
+                    (
+                        match lang {
+                            Lang::En => format!("Moderate var · CV {:.1}%", timing.cv_pct),
+                            Lang::No => format!("Moderat var · CV {:.1}%", timing.cv_pct),
+                        },
+                        THEME.amber_text,
+                        THEME.amber_bg,
+                        THEME.amber_border,
+                    )
+                } else {
+                    (
+                        match lang {
+                            Lang::En => format!("High var · CV {:.1}%", timing.cv_pct),
+                            Lang::No => format!("Høy var · CV {:.1}%", timing.cv_pct),
+                        },
+                        THEME.red_text,
+                        THEME.red_bg,
+                        THEME.red_border,
+                    )
+                };
+                badge_outline(ui, &stab_lbl, fg, bg, brd);
+
+                let samples_list: Vec<String> = timing
+                    .samples_us
+                    .iter()
+                    .map(|&us| fmt_ms_us(us as f64))
+                    .collect();
+                let runs_prefix = match lang {
+                    Lang::En => format!("Runs ({}×):", timing.runs),
+                    Lang::No => format!("Kjøringer ({}×):", timing.runs),
+                };
+                ui.label(
+                    RichText::new(format!("{} {}", runs_prefix, samples_list.join(", ")))
+                        .monospace()
+                        .size(11.4)
+                        .color(THEME.muted),
+                );
+            });
+        });
+}
+
 pub(super) fn render_submission_detail_panel(
     ui: &mut egui::Ui,
     sub: &SubmissionDetail,
@@ -568,16 +737,24 @@ pub(super) fn render_submission_detail_panel(
 ) {
     let skipped = sub.test_results.iter().filter(|r| r.status == "SKIPPED").count();
     let is_ok = sub.verdict == "AC";
+    let runs_suffix = if sub.runs_per_test > 1 {
+        match lang {
+            Lang::En => format!(" ({}× runs/test)", sub.runs_per_test),
+            Lang::No => format!(" ({}× kjøringer/test)", sub.runs_per_test),
+        }
+    } else {
+        String::new()
+    };
 
     let headline = if is_ok {
         match lang {
             Lang::En => format!(
-                "✓  Accepted — all {} of {} tests passed",
-                sub.passed_tests, sub.total_tests
+                "✓  Accepted — all {} of {} tests passed{}",
+                sub.passed_tests, sub.total_tests, runs_suffix
             ),
             Lang::No => format!(
-                "✓  Riktig — alle {} av {} tester godkjent",
-                sub.passed_tests, sub.total_tests
+                "✓  Riktig — alle {} av {} tester godkjent{}",
+                sub.passed_tests, sub.total_tests, runs_suffix
             ),
         }
     } else if sub.verdict == "CE" {
@@ -601,18 +778,20 @@ pub(super) fn render_submission_detail_panel(
     } else {
         match lang {
             Lang::En => format!(
-                "✕  Failed on test #{} ({}) — {} passed, {} stopped",
+                "✕  Failed on test #{} ({}) — {} passed, {} stopped{}",
                 sub.stopped_at_test.unwrap_or(0),
                 verdict_label(lang, &sub.verdict),
                 sub.passed_tests,
-                skipped
+                skipped,
+                runs_suffix
             ),
             Lang::No => format!(
-                "✕  Feil på test #{} ({}) — {} riktig, {} stoppet",
+                "✕  Feil på test #{} ({}) — {} riktig, {} stoppet{}",
                 sub.stopped_at_test.unwrap_or(0),
                 verdict_label(lang, &sub.verdict),
                 sub.passed_tests,
-                skipped
+                skipped,
+                runs_suffix
             ),
         }
     };
@@ -626,68 +805,146 @@ pub(super) fn render_submission_detail_panel(
             ui.label(RichText::new(headline).strong().size(14.8).color(Color32::WHITE));
         });
 
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 
-    if !sub.test_results.is_empty() {
-        let chips: Vec<(i64, &str, String)> = sub
-            .test_results
-            .iter()
-            .map(|r| {
-                let tip = if r.status == "SKIPPED" {
-                    match lang {
-                        Lang::En => format!("Test #{}: {} — not run", r.test_order, r.test_name),
-                        Lang::No => format!("Test #{}: {} — ikke kjørt", r.test_order, r.test_name),
-                    }
-                } else {
-                    format!(
-                        "Test #{}: {} — {} ({} ms, {})",
-                        r.test_order,
-                        r.test_name,
-                        verdict_label(lang, &r.status),
-                        r.time_ms,
-                        fmt_mem(r.memory_kb)
-                    )
-                };
-                (r.test_order, r.status.as_str(), tip)
-            })
-            .collect();
-        render_test_chip_strip(ui, &chips);
-        ui.add_space(8.0);
-    }
-
-    ui.columns(3, |cols| {
-        limit_tile(
-            &mut cols[0],
-            tr(lang, "Peak time", "Høyeste tid"),
-            &format!("{} / {} ms", sub.max_time_ms_used, sub.max_time_ms),
-        );
-        limit_tile(
-            &mut cols[1],
-            tr(lang, "Peak memory", "Høyeste minne"),
-            &format!("{} / {} MB", fmt_mem(sub.max_memory_kb_used), sub.max_memory_mb),
-        );
-        limit_tile(
-            &mut cols[2],
-            tr(lang, "Code length", "Kodelengde"),
-            &format!("{} / {} B", sub.code_length, sub.max_code_length),
-        );
-    });
-
-    if !sub.compile_output.trim().is_empty() {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(tr(lang, "✕ Error output", "✕ Feilmelding"))
-                .strong()
-                .color(THEME.red_text),
-        );
-        readonly_code_box(ui, &sub.compile_output, Some(THEME.red_border));
-    }
-
-    ui.add_space(8.0);
+    // Everything below the pinned Verdict Banner scrolls smoothly together so
+    // per-test timing breakdown cards always have generous vertical space!
     egui::ScrollArea::vertical()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if !sub.test_results.is_empty() {
+                let chips: Vec<(i64, &str, String)> = sub
+                    .test_results
+                    .iter()
+                    .map(|r| {
+                        let tip = if r.status == "SKIPPED" {
+                            match lang {
+                                Lang::En => format!("Test #{}: {} — not run", r.test_order, r.test_name),
+                                Lang::No => format!("Test #{}: {} — ikke kjørt", r.test_order, r.test_name),
+                            }
+                        } else if r.timing.runs > 1 {
+                            format!(
+                                "Test #{}: {} — {} ({}×)\nMedian: {} | Mean: {} ± {} | Min–Max: {}–{} | CV: {:.1}% | Mem: {}",
+                                r.test_order,
+                                r.test_name,
+                                verdict_label(lang, &r.status),
+                                r.timing.runs,
+                                fmt_ms_us(r.timing.median_us),
+                                fmt_ms_us(r.timing.mean_us),
+                                fmt_ms_us(r.timing.stddev_us),
+                                fmt_ms_us(r.timing.min_us as f64),
+                                fmt_ms_us(r.timing.max_us as f64),
+                                r.timing.cv_pct,
+                                fmt_mem(r.memory_kb)
+                            )
+                        } else {
+                            format!(
+                                "Test #{}: {} — {} ({}, {})",
+                                r.test_order,
+                                r.test_name,
+                                verdict_label(lang, &r.status),
+                                if r.timing.runs == 1 {
+                                    fmt_ms_us(r.timing.median_us)
+                                } else {
+                                    format!("{} ms", r.time_ms)
+                                },
+                                fmt_mem(r.memory_kb)
+                            )
+                        };
+                        (r.test_order, r.status.as_str(), tip)
+                    })
+                    .collect();
+                render_test_chip_strip(ui, &chips);
+                ui.add_space(7.0);
+            }
+
+            // Aggregate timing stats across executed tests
+            let executed_medians_us: Vec<i64> = sub
+                .test_results
+                .iter()
+                .filter(|r| r.status != "SKIPPED" && r.timing.runs > 0)
+                .map(|r| r.timing.median_us.round() as i64)
+                .collect();
+            let agg_timing = TimingStats::from_samples_us(executed_medians_us);
+            let peak_single_us: i64 = sub
+                .test_results
+                .iter()
+                .filter(|r| r.status != "SKIPPED" && r.timing.runs > 0)
+                .map(|r| r.timing.max_us)
+                .max()
+                .unwrap_or(sub.max_time_ms_used.saturating_mul(1000));
+            let avg_cv_opt: Option<f64> = {
+                let cvs: Vec<f64> = sub
+                    .test_results
+                    .iter()
+                    .filter(|r| r.status != "SKIPPED" && r.timing.runs > 1)
+                    .map(|r| r.timing.cv_pct)
+                    .collect();
+                if cvs.is_empty() {
+                    None
+                } else {
+                    Some(cvs.iter().sum::<f64>() / (cvs.len() as f64))
+                }
+            };
+
+            ui.columns(4, |cols| {
+                let peak_lbl = if sub.runs_per_test > 1 {
+                    tr(lang, "Peak (med / max)", "Topp (med / maks)")
+                } else {
+                    tr(lang, "Peak time", "Høyeste tid")
+                };
+                let peak_val = if agg_timing.runs > 0 && sub.runs_per_test > 1 {
+                    format!("{} / {}", fmt_ms_us(agg_timing.max_us as f64), fmt_ms_us(peak_single_us as f64))
+                } else if agg_timing.runs > 0 {
+                    format!("{} / {} ms", fmt_ms_us(agg_timing.max_us as f64), sub.max_time_ms)
+                } else {
+                    format!("{} / {} ms", sub.max_time_ms_used, sub.max_time_ms)
+                };
+                limit_tile(&mut cols[0], peak_lbl, &peak_val);
+
+                let mean_med_lbl = if let Some(cv) = avg_cv_opt {
+                    match lang {
+                        Lang::En => format!("Mean / Med (CV {:.1}%)", cv),
+                        Lang::No => format!("Snitt / Med (CV {:.1}%)", cv),
+                    }
+                } else {
+                    tr(lang, "Mean / Median", "Snitt / Median").to_string()
+                };
+                let mean_med_val = if agg_timing.runs > 0 {
+                    format!(
+                        "{} / {}",
+                        fmt_ms_us(agg_timing.mean_us),
+                        fmt_ms_us(agg_timing.median_us)
+                    )
+                } else {
+                    "—".to_string()
+                };
+                limit_tile(&mut cols[1], &mean_med_lbl, &mean_med_val);
+
+                limit_tile(
+                    &mut cols[2],
+                    tr(lang, "Peak memory", "Høyeste minne"),
+                    &format!("{} / {} MB", fmt_mem(sub.max_memory_kb_used), sub.max_memory_mb),
+                );
+                limit_tile(
+                    &mut cols[3],
+                    tr(lang, "Code · Runs/test", "Kode · Kjøringer"),
+                    &format!("{} B · {}×", sub.code_length, sub.runs_per_test.max(1)),
+                );
+            });
+
+            if !sub.compile_output.trim().is_empty() {
+                ui.add_space(7.0);
+                ui.label(
+                    RichText::new(tr(lang, "✕ Error output", "✕ Feilmelding"))
+                        .strong()
+                        .color(THEME.red_text),
+                );
+                readonly_code_box(ui, &sub.compile_output, Some(THEME.red_border));
+            }
+
+            ui.add_space(7.0);
             for r in &sub.test_results {
                 let (bg, border, msg_col) = match r.status.as_str() {
                     "AC" => (THEME.green_bg, THEME.green_border, THEME.green_text),
@@ -722,9 +979,39 @@ pub(super) fn render_submission_detail_panel(
                                     THEME.accent,
                                 );
                             }
+                            if r.status != "SKIPPED" && r.timing.runs > 1 {
+                                let runs_pill = match lang {
+                                    Lang::En => format!("{}× runs", r.timing.runs),
+                                    Lang::No => format!("{}× kjøringer", r.timing.runs),
+                                };
+                                badge_outline(
+                                    ui,
+                                    &runs_pill,
+                                    THEME.accent_text,
+                                    THEME.accent_soft,
+                                    THEME.accent,
+                                );
+                            } else if r.status != "SKIPPED" && r.timing.runs == 1 {
+                                subtle_tag(ui, "1×");
+                            }
                             if r.status != "SKIPPED" {
+                                let t_disp = if r.timing.runs > 1 {
+                                    format!(
+                                        "(med {} · {})",
+                                        fmt_ms_us(r.timing.median_us),
+                                        fmt_mem(r.memory_kb)
+                                    )
+                                } else if r.timing.runs == 1 {
+                                    format!(
+                                        "({} · {})",
+                                        fmt_ms_us(r.timing.median_us),
+                                        fmt_mem(r.memory_kb)
+                                    )
+                                } else {
+                                    format!("({} ms · {})", r.time_ms, fmt_mem(r.memory_kb))
+                                };
                                 ui.label(
-                                    RichText::new(format!("({} ms · {})", r.time_ms, fmt_mem(r.memory_kb)))
+                                    RichText::new(t_disp)
                                         .monospace()
                                         .size(12.0)
                                         .color(msg_col),
@@ -732,7 +1019,12 @@ pub(super) fn render_submission_detail_panel(
                             }
                         });
 
+                        if r.status != "SKIPPED" && r.timing.runs > 1 {
+                            render_timing_breakdown(ui, &r.timing, sub.max_time_ms, lang);
+                        }
+
                         if r.status != "AC" && !r.message.is_empty() {
+                            ui.add_space(3.0);
                             ui.label(RichText::new(&r.message).size(12.5).color(msg_col));
                         }
 
@@ -788,6 +1080,17 @@ pub(super) fn render_submission_detail_panel(
                 ui.add_space(5.0);
             }
         });
+}
+
+pub(super) fn fmt_ms_us(us: f64) -> String {
+    let ms = us / 1000.0;
+    if ms < 10.0 {
+        format!("{:.2} ms", ms)
+    } else if ms < 1000.0 {
+        format!("{:.1} ms", ms)
+    } else {
+        format!("{:.0} ms", ms)
+    }
 }
 
 pub(super) fn fmt_mem(kb: i64) -> String {

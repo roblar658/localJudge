@@ -286,6 +286,7 @@ impl Database {
                 passed_tests INTEGER NOT NULL DEFAULT 0,
                 total_tests INTEGER NOT NULL DEFAULT 0,
                 stopped_at_test INTEGER,
+                runs_per_test INTEGER NOT NULL DEFAULT 1,
                 max_time_ms_used INTEGER NOT NULL DEFAULT 0,
                 max_memory_kb_used INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -303,6 +304,7 @@ impl Database {
                 is_sample INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL,
                 time_ms INTEGER NOT NULL DEFAULT 0,
+                time_samples_us TEXT NOT NULL DEFAULT '[]',
                 memory_kb INTEGER NOT NULL DEFAULT 0,
                 actual_output TEXT NOT NULL DEFAULT '',
                 stderr_output TEXT NOT NULL DEFAULT '',
@@ -313,7 +315,7 @@ impl Database {
             ",
         )?;
 
-        // Non-destructive migrations for pre-v1.2 databases
+        // Non-destructive migrations for older databases
         if !table_has_column(&conn, "problems", "default_lang")? {
             conn.execute(
                 "ALTER TABLE problems ADD COLUMN default_lang TEXT NOT NULL DEFAULT 'no'",
@@ -323,6 +325,18 @@ impl Database {
         if !table_has_column(&conn, "test_cases", "name_en")? {
             conn.execute(
                 "ALTER TABLE test_cases ADD COLUMN name_en TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !table_has_column(&conn, "submissions", "runs_per_test")? {
+            conn.execute(
+                "ALTER TABLE submissions ADD COLUMN runs_per_test INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !table_has_column(&conn, "submission_test_results", "time_samples_us")? {
+            conn.execute(
+                "ALTER TABLE submission_test_results ADD COLUMN time_samples_us TEXT NOT NULL DEFAULT '[]'",
                 [],
             )?;
         }
@@ -1536,15 +1550,27 @@ impl Database {
         source_code: &str,
         total_tests: i64,
     ) -> Result<i64, rusqlite::Error> {
+        self.create_submission_with_runs(problem_id, language, source_code, total_tests, 1)
+    }
+
+    pub fn create_submission_with_runs(
+        &self,
+        problem_id: i64,
+        language: &str,
+        source_code: &str,
+        total_tests: i64,
+        runs_per_test: i64,
+    ) -> Result<i64, rusqlite::Error> {
         let conn = self.conn.lock().unwrap();
         let now = Utc::now().to_rfc3339();
         let code_length = source_code.len() as i64;
+        let runs = runs_per_test.clamp(1, 20);
         conn.execute(
             "INSERT INTO submissions (
                 problem_id, language, source_code, code_length, verdict,
-                compile_output, passed_tests, total_tests, created_at
-            ) VALUES (?1, ?2, ?3, ?4, 'RUNNING', '', 0, ?5, ?6)",
-            params![problem_id, language, source_code, code_length, total_tests, now],
+                compile_output, passed_tests, total_tests, runs_per_test, created_at
+            ) VALUES (?1, ?2, ?3, ?4, 'RUNNING', '', 0, ?5, ?6, ?7)",
+            params![problem_id, language, source_code, code_length, total_tests, runs, now],
         )?;
         Ok(conn.last_insert_rowid())
     }
@@ -1561,12 +1587,40 @@ impl Database {
         stderr_output: &str,
         message: &str,
     ) -> Result<(), rusqlite::Error> {
+        self.insert_submission_test_result_with_samples(
+            submission_id,
+            tc,
+            status,
+            time_ms,
+            &[],
+            memory_kb,
+            actual_output,
+            stderr_output,
+            message,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_submission_test_result_with_samples(
+        &self,
+        submission_id: i64,
+        tc: &TestCase,
+        status: &str,
+        time_ms: i64,
+        time_samples_us: &[i64],
+        memory_kb: i64,
+        actual_output: &str,
+        stderr_output: &str,
+        message: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let samples_json =
+            serde_json::to_string(time_samples_us).unwrap_or_else(|_| "[]".to_string());
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO submission_test_results (
                 submission_id, test_case_id, test_order, test_name, is_sample,
-                status, time_ms, memory_kb, actual_output, stderr_output, message
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                status, time_ms, time_samples_us, memory_kb, actual_output, stderr_output, message
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 submission_id,
                 tc.id,
@@ -1575,6 +1629,7 @@ impl Database {
                 if tc.is_sample { 1 } else { 0 },
                 status,
                 time_ms,
+                samples_json,
                 memory_kb,
                 actual_output,
                 stderr_output,
@@ -1637,7 +1692,7 @@ impl Database {
                     s.language, s.source_code,
                     s.code_length, p.max_code_length, p.max_time_ms, p.max_memory_mb,
                     s.verdict, s.compile_output, s.passed_tests, s.total_tests,
-                    s.stopped_at_test, s.max_time_ms_used, s.max_memory_kb_used,
+                    s.stopped_at_test, s.runs_per_test, s.max_time_ms_used, s.max_memory_kb_used,
                     s.created_at, s.finished_at
                  FROM submissions s
                  JOIN problems p ON p.id = s.problem_id
@@ -1660,10 +1715,11 @@ impl Database {
                         passed_tests: row.get(12)?,
                         total_tests: row.get(13)?,
                         stopped_at_test: row.get(14)?,
-                        max_time_ms_used: row.get(15)?,
-                        max_memory_kb_used: row.get(16)?,
-                        created_at: row.get(17)?,
-                        finished_at: row.get(18)?,
+                        runs_per_test: row.get(15)?,
+                        max_time_ms_used: row.get(16)?,
+                        max_memory_kb_used: row.get(17)?,
+                        created_at: row.get(18)?,
+                        finished_at: row.get(19)?,
                         test_results: Vec::new(),
                     })
                 },
@@ -1677,7 +1733,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT
                 r.id, r.submission_id, r.test_case_id, r.test_order, r.test_name,
-                r.is_sample, r.status, r.time_ms, r.memory_kb,
+                r.is_sample, r.status, r.time_ms, r.time_samples_us, r.memory_kb,
                 r.actual_output, r.stderr_output, r.message, t.expected_output,
                 t.name, t.name_en
              FROM submission_test_results r
@@ -1687,15 +1743,23 @@ impl Database {
         )?;
         let rows = stmt.query_map(params![id], |row| {
             let is_sample = row.get::<_, i64>(5)? != 0;
-            let expected_opt: Option<String> = row.get(12)?;
+            let status: String = row.get(6)?;
+            let time_ms: i64 = row.get(7)?;
+            let samples_str: String = row.get(8)?;
+            let mut samples: Vec<i64> = serde_json::from_str(&samples_str).unwrap_or_default();
+            if samples.is_empty() && status != "SKIPPED" {
+                samples.push(time_ms.saturating_mul(1000));
+            }
+            let timing = TimingStats::from_samples_us(samples);
+            let expected_opt: Option<String> = row.get(13)?;
             let expected_preview = if is_sample {
                 expected_opt.map(|e| truncate_str(&e, 2000))
             } else {
                 None
             };
             let stored_name: String = row.get(4)?;
-            let tc_no: Option<String> = row.get(13)?;
-            let tc_en: Option<String> = row.get(14)?;
+            let tc_no: Option<String> = row.get(14)?;
+            let tc_en: Option<String> = row.get(15)?;
             let test_name = match lang {
                 Lang::En => tc_en
                     .filter(|x| !x.is_empty())
@@ -1710,13 +1774,14 @@ impl Database {
                 test_order: row.get(3)?,
                 test_name,
                 is_sample,
-                status: row.get(6)?,
-                time_ms: row.get(7)?,
-                memory_kb: row.get(8)?,
+                status,
+                time_ms,
+                memory_kb: row.get(9)?,
+                timing,
                 expected_preview,
-                actual_output: row.get(9)?,
-                stderr_output: row.get(10)?,
-                message: row.get(11)?,
+                actual_output: row.get(10)?,
+                stderr_output: row.get(11)?,
+                message: row.get(12)?,
             })
         })?;
         for r in rows {
@@ -1748,7 +1813,7 @@ impl Database {
                 COALESCE((SELECT pt.title FROM problem_translations pt WHERE pt.problem_id = p.id AND pt.lang = ?3), p.title) AS localized_title,
                 p.difficulty, s.language,
                 s.code_length, p.max_code_length, s.verdict, s.passed_tests, s.total_tests,
-                s.stopped_at_test, s.max_time_ms_used, s.max_memory_kb_used,
+                s.stopped_at_test, s.runs_per_test, s.max_time_ms_used, s.max_memory_kb_used,
                 s.created_at, s.finished_at
              FROM submissions s
              JOIN problems p ON p.id = s.problem_id
@@ -1761,7 +1826,7 @@ impl Database {
                 COALESCE((SELECT pt.title FROM problem_translations pt WHERE pt.problem_id = p.id AND pt.lang = ?2), p.title) AS localized_title,
                 p.difficulty, s.language,
                 s.code_length, p.max_code_length, s.verdict, s.passed_tests, s.total_tests,
-                s.stopped_at_test, s.max_time_ms_used, s.max_memory_kb_used,
+                s.stopped_at_test, s.runs_per_test, s.max_time_ms_used, s.max_memory_kb_used,
                 s.created_at, s.finished_at
              FROM submissions s
              JOIN problems p ON p.id = s.problem_id
@@ -1784,10 +1849,11 @@ impl Database {
                 passed_tests: row.get(9)?,
                 total_tests: row.get(10)?,
                 stopped_at_test: row.get(11)?,
-                max_time_ms_used: row.get(12)?,
-                max_memory_kb_used: row.get(13)?,
-                created_at: row.get(14)?,
-                finished_at: row.get(15)?,
+                runs_per_test: row.get(12)?,
+                max_time_ms_used: row.get(13)?,
+                max_memory_kb_used: row.get(14)?,
+                created_at: row.get(15)?,
+                finished_at: row.get(16)?,
             })
         };
 

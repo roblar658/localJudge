@@ -442,6 +442,16 @@ impl LocalJudgeApp {
                         .size(13.4)
                         .color(THEME.text_secondary),
                     );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Multi-run timing statistics: Use the \"Runs\" dropdown above the editor (1×, 3×, 5×, 7×, 10× — default 3×) to run each passing test multiple times with microsecond precision. Each test card clearly shows the N× runs badge along with Median, Mean, StdDev (σ), Min/Max, Spread (Δ), p95, IQR, Coefficient of Variation (CV%), a visual spread bar, and all individual run timings.",
+                            "Flerkjøring og tidsstatistikk: Bruk «Kjøringer»-velgeren over kodeeditoren (1×, 3×, 5×, 7×, 10× — standard 3×) for å kjøre hver godkjent test flere ganger med mikrosekund-presisjon. Hver test viser tydelig N×-merke sammen med Median, Snitt, Standardavvik (σ), Min/Maks, Spredning (Δ), p95, IQR, Variasjonskoeffisient (CV%), visuell spredningslinje og alle enkeltkjøringene.",
+                        ))
+                        .size(13.2)
+                        .color(THEME.text_secondary),
+                    );
                     ui.add_space(8.0);
                     egui::Grid::new("help_verdicts_grid")
                         .striped(true)
