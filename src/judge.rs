@@ -41,6 +41,7 @@ pub struct JudgeEngine {
     languages: Vec<LanguageInfo>,
     python_cmd: Option<(PathBuf, Vec<String>)>,
     python_numpy_cmd: Option<(PathBuf, Vec<String>)>,
+    java_cmd: Option<(PathBuf, PathBuf)>, // (javac, java)
 }
 
 pub fn language_display_label(id: &str) -> &str {
@@ -48,6 +49,7 @@ pub fn language_display_label(id: &str) -> &str {
         "rust" => "Rust",
         "python" => "Python 3",
         "python_numpy" => "Python + NumPy",
+        "java" => "Java",
         "cpp" => "C++ 20",
         "c" => "C 17",
         other => other,
@@ -68,13 +70,14 @@ pub struct SingleRunResult {
 impl JudgeEngine {
     pub fn new(work_root: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&work_root);
-        let (languages, python_cmd, python_numpy_cmd) = detect_languages();
+        let (languages, python_cmd, python_numpy_cmd, java_cmd) = detect_languages();
         Self {
             work_root,
             run_lock: Arc::new(Mutex::new(())),
             languages,
             python_cmd,
             python_numpy_cmd,
+            java_cmd,
         }
     }
 
@@ -209,9 +212,11 @@ impl JudgeEngine {
             language,
             source_code,
             &run_dir,
+            problem.max_memory_mb,
             ui_lang,
             self.python_cmd.as_ref(),
             self.python_numpy_cmd.as_ref(),
+            self.java_cmd.as_ref(),
         ) {
             Ok(cmd_spec) => cmd_spec,
             Err(compile_err) => {
@@ -441,13 +446,99 @@ fn python_runtime_env() -> Vec<(String, String)> {
     ]
 }
 
+/// Detects the top-level Java class name (prefers `public class <Name>`, otherwise
+/// `Main` or the first declared class) after stripping line/block comments and string literals.
+fn detect_java_main_class(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut cleaned = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            cleaned.push(' ');
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            cleaned.push(' ');
+        } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            cleaned.push(' ');
+        } else {
+            cleaned.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+
+    let tokens: Vec<&str> = cleaned
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let is_valid_ident = |s: &str| -> bool {
+        let mut chars = s.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$' => {
+                chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+            }
+            _ => false,
+        }
+    };
+
+    // 1. Look for `public [final|sealed|non-sealed] class <Name>`
+    for w in 0..tokens.len() {
+        if tokens[w] == "class" && w + 1 < tokens.len() && is_valid_ident(tokens[w + 1]) {
+            let start = w.saturating_sub(3);
+            let modifiers = &tokens[start..w];
+            if modifiers.contains(&"public") && !modifiers.contains(&"abstract") {
+                return tokens[w + 1].to_string();
+            }
+        }
+    }
+
+    // 2. Fallback: look for `class Main`, or first `class <Name>`
+    let mut first_class: Option<String> = None;
+    for w in 0..tokens.len() {
+        if tokens[w] == "class" && w + 1 < tokens.len() && is_valid_ident(tokens[w + 1]) {
+            if tokens[w + 1] == "Main" {
+                return "Main".to_string();
+            }
+            if first_class.is_none() {
+                first_class = Some(tokens[w + 1].to_string());
+            }
+        }
+    }
+
+    first_class.unwrap_or_else(|| "Main".to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compile_source(
     language: &str,
     source_code: &str,
     dir: &Path,
+    max_memory_mb: i64,
     ui_lang: Lang,
     python_cmd: Option<&(PathBuf, Vec<String>)>,
     python_numpy_cmd: Option<&(PathBuf, Vec<String>)>,
+    java_cmd: Option<&(PathBuf, PathBuf)>,
 ) -> Result<CompiledCommand, String> {
     match language {
         "rust" => {
@@ -560,6 +651,53 @@ fn compile_source(
                 program: py_prog.clone(),
                 args: run_args,
                 env: py_env,
+            })
+        }
+        "java" => {
+            let (javac_prog, java_prog) = java_cmd.ok_or_else(|| {
+                tr(
+                    ui_lang,
+                    "Java JDK (javac/java) is not installed on this system.",
+                    "Java JDK (javac/java) er ikke installert på dette systemet.",
+                )
+                .to_string()
+            })?;
+
+            let class_name = detect_java_main_class(source_code);
+            let src = dir.join(format!("{}.java", class_name));
+            std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
+
+            let mut cmd = Command::new(javac_prog);
+            cmd.arg("-encoding")
+                .arg("UTF-8")
+                .arg("-d")
+                .arg(dir)
+                .arg(&src)
+                .current_dir(dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+
+            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+
+            // Use SerialGC + single virtual CPU + bounded code cache so JVM commit memory
+            // stays ~28 MB instead of reserving 350+ MB on Windows multi-core machines.
+            let heap_mb = (max_memory_mb - 24).clamp(16, 1024);
+            Ok(CompiledCommand {
+                program: java_prog.clone(),
+                args: vec![
+                    "-XX:+UseSerialGC".to_string(),
+                    "-XX:ActiveProcessorCount=1".to_string(),
+                    "-XX:ReservedCodeCacheSize=24m".to_string(),
+                    "-Xms4m".to_string(),
+                    format!("-Xmx{}m", heap_mb),
+                    "-Dfile.encoding=UTF-8".to_string(),
+                    "-cp".to_string(),
+                    dir.to_string_lossy().to_string(),
+                    class_name,
+                ],
+                env: vec![],
             })
         }
         other => Err(match ui_lang {
@@ -816,6 +954,8 @@ pub fn run_single_test_with_env(
     let oom_detected = stderr_lower.contains("memory allocation of")
         || stderr_lower.contains("bad_alloc")
         || stderr_lower.contains("memoryerror")
+        || stderr_lower.contains("outofmemoryerror")
+        || stderr_lower.contains("could not reserve enough space")
         || stderr_lower.contains("out of memory");
 
     if memory_exceeded || oom_detected {
@@ -1244,21 +1384,107 @@ fn resolve_python_numpy() -> Option<(PathBuf, Vec<String>, String)> {
     None
 }
 
+fn resolve_java_jdk() -> Option<(PathBuf, PathBuf, String)> {
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let javac_name = format!("javac{}", exe_suffix);
+    let java_name = format!("java{}", exe_suffix);
+
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    // 1. Explicit LOCALJUDGE_JAVA_HOME override
+    if let Ok(custom) = std::env::var("LOCALJUDGE_JAVA_HOME") {
+        let base = PathBuf::from(custom.trim());
+        candidates.push((base.join("bin").join(&javac_name), base.join("bin").join(&java_name)));
+    }
+
+    // 2. Directly on PATH
+    candidates.push((PathBuf::from("javac"), PathBuf::from("java")));
+
+    // 3. JAVA_HOME
+    if let Ok(jh) = std::env::var("JAVA_HOME") {
+        let base = PathBuf::from(jh.trim());
+        candidates.push((base.join("bin").join(&javac_name), base.join("bin").join(&java_name)));
+    }
+
+    // 4. Scan standard JDK directories (sorted descending so newest JDK is preferred)
+    let mut scan_roots: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        let home_p = PathBuf::from(home);
+        scan_roots.push(home_p.join(".jdks"));
+        scan_roots.push(home_p.join("scoop").join("apps"));
+    }
+    #[cfg(windows)]
+    {
+        for dir in [
+            r"C:\Program Files\Eclipse Adoptium",
+            r"C:\Program Files\Java",
+            r"C:\Program Files\Microsoft",
+            r"C:\Program Files\Amazon Corretto",
+            r"C:\Program Files\Zulu",
+            r"C:\Program Files\BellSoft",
+            r"C:\Program Files\Semeru",
+        ] {
+            scan_roots.push(PathBuf::from(dir));
+        }
+    }
+
+    let mut discovered_dirs: Vec<PathBuf> = Vec::new();
+    for root in scan_roots {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    if p.join("bin").join(&javac_name).exists() && p.join("bin").join(&java_name).exists() {
+                        discovered_dirs.push(p);
+                    } else if p.join("current").join("bin").join(&javac_name).exists()
+                        && p.join("current").join("bin").join(&java_name).exists()
+                    {
+                        discovered_dirs.push(p.join("current"));
+                    }
+                }
+            }
+        }
+    }
+    // Sort descending by folder name so e.g. temurin-25 / jdk-24 comes before jdk-16
+    discovered_dirs.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    for d in discovered_dirs {
+        candidates.push((d.join("bin").join(&javac_name), d.join("bin").join(&java_name)));
+    }
+
+    for (javac_p, java_p) in candidates {
+        if let Some(javac_ver) = probe_tool_with_env(&javac_p, &[], &["-version"], &[]) {
+            if let Some(java_ver) = probe_tool_with_env(&java_p, &[], &["-version"], &[]) {
+                let ver_label = if java_ver.is_empty() {
+                    javac_ver
+                } else {
+                    format!("{} ({})", javac_ver, java_ver)
+                };
+                return Some((javac_p, java_p, ver_label));
+            }
+        }
+    }
+    None
+}
+
 fn detect_languages() -> (
     Vec<LanguageInfo>,
     Option<(PathBuf, Vec<String>)>,
     Option<(PathBuf, Vec<String>)>,
+    Option<(PathBuf, PathBuf)>,
 ) {
     let rust_ver = probe_tool("rustc", &["--version"]);
     let py_found = resolve_python_plain();
     let py_np_found = resolve_python_numpy();
+    let java_found = resolve_java_jdk();
     let cpp_ver = probe_tool("g++", &["--version"]);
     let c_ver = probe_tool("gcc", &["--version"]);
 
     let python_cmd = py_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
     let python_numpy_cmd = py_np_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
+    let java_cmd = java_found.as_ref().map(|(jc, j, _)| (jc.clone(), j.clone()));
     let py_ver = py_found.map(|(_, _, v)| v);
     let py_np_ver = py_np_found.map(|(_, _, v)| v);
+    let java_ver = java_found.map(|(_, _, v)| v);
 
     let langs = vec![
         LanguageInfo {
@@ -1323,6 +1549,31 @@ if __name__ == "__main__":
             .to_string(),
         },
         LanguageInfo {
+            id: "java".to_string(),
+            name: "Java (javac)".to_string(),
+            extension: ".java".to_string(),
+            available: java_ver.is_some(),
+            version: java_ver.unwrap_or_else(|| "Not installed (install JDK)".to_string()),
+            starter_code: r#"import java.io.*;
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        // Write your solution here
+        System.out.println(sb.toString().trim());
+    }
+}
+"#
+            .to_string(),
+        },
+        LanguageInfo {
             id: "cpp".to_string(),
             name: "C++ 20 (g++ -O2)".to_string(),
             extension: ".cpp".to_string(),
@@ -1365,5 +1616,5 @@ int main(void) {
         },
     ];
 
-    (langs, python_cmd, python_numpy_cmd)
+    (langs, python_cmd, python_numpy_cmd, java_cmd)
 }

@@ -314,6 +314,85 @@ sys.stdout.write(" ".join(map(str, ans.tolist())) + "\n")
     assert_eq!(sub_np_ce.verdict, "CE");
     assert!(!sub_np_ce.compile_output.is_empty());
 
+    // 6d. Test Java support end-to-end (public class Main on E01 + custom public class HaarSolver on FE03 + CE)!
+    assert_eq!(language_display_label("java"), "Java");
+    assert!(
+        judge.is_language_supported("java"),
+        "Expected java JDK to be detected on this system (languages: {:?})",
+        judge.languages()
+    );
+    let e01_java = r#"
+import java.io.*;
+public class Main {
+    public static void main(String[] args) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
+        String s = br.readLine();
+        if (s == null) return;
+        s = s.trim();
+        StringBuilder out = new StringBuilder();
+        int n = s.length();
+        for (int i = 0; i < n; ) {
+            char c = s.charAt(i);
+            int j = i + 1;
+            while (j < n && s.charAt(j) == c) j++;
+            out.append(j - i).append(c);
+            i = j;
+        }
+        System.out.println(out.toString());
+    }
+}
+"#;
+    let sub_e01_java = judge
+        .judge_submission_sync(&db, e01_id, "java", e01_java, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_e01_java.verdict, "AC",
+        "E01 Java failed: {:?}",
+        sub_e01_java
+    );
+    assert_eq!(sub_e01_java.passed_tests, 16);
+
+    // Custom public class name (not Main!) on FE03 (128 MB limit)
+    let fe03_java = r#"
+import java.io.*;
+import java.util.*;
+public class HaarSolver {
+    public static void main(String[] args) throws Exception {
+        byte[] all = System.in.readAllBytes();
+        String[] tok = new String(all).trim().split("\\s+");
+        int n = Integer.parseInt(tok[0]);
+        StringBuilder sLine = new StringBuilder();
+        StringBuilder dLine = new StringBuilder();
+        for (int i = 0; i < n; i += 2) {
+            long a = Long.parseLong(tok[1 + i]);
+            long b = Long.parseLong(tok[2 + i]);
+            long d = a - b;
+            long s = b + Math.floorDiv(d, 2L);
+            if (i > 0) { sLine.append(' '); dLine.append(' '); }
+            sLine.append(s);
+            dLine.append(d);
+        }
+        System.out.println(sLine);
+        System.out.println(dLine);
+    }
+}
+"#;
+    let sub_fe03_java = judge
+        .judge_submission_sync(&db, fe03_id, "java", fe03_java, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_fe03_java.verdict, "AC",
+        "FE03 Java (custom class HaarSolver) failed: {:?}",
+        sub_fe03_java
+    );
+    assert_eq!(sub_fe03_java.passed_tests, 16);
+
+    let sub_java_ce = judge
+        .judge_submission_sync(&db, e01_id, "java", "public class Main { broken syntax", |_| {})
+        .unwrap();
+    assert_eq!(sub_java_ce.verdict, "CE");
+    assert!(!sub_java_ce.compile_output.is_empty());
+
     // 7. Test Max Code Length (CLE)
     let m01_id = db.get_problem_by_code("M01").unwrap().unwrap();
     let giant_code = format!("fn main() {{ /* {} */ }}", "x".repeat(15_000));
@@ -445,6 +524,26 @@ fn main() {
         .unwrap();
     assert_eq!(sub_mle_hard.verdict, "MLE", "Expected MLE (hard cap), got {:?}", sub_mle_hard);
     assert_eq!(sub_mle_hard.stopped_at_test, Some(1));
+
+    // Java MLE test on custom (max_memory_mb = 24 -> OutOfMemoryError / peak > 24 MB must report MLE!)
+    let java_mle = r#"
+public class Main {
+    public static void main(String[] args) {
+        byte[] big = new byte[50 * 1024 * 1024];
+        big[0] = 1;
+        System.out.println(big[0]);
+    }
+}
+"#;
+    let sub_java_mle = judge
+        .judge_submission_sync(&db, custom.id, "java", java_mle, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_java_mle.verdict, "MLE",
+        "Expected Java MLE, got {:?}",
+        sub_java_mle
+    );
+    assert_eq!(sub_java_mle.stopped_at_test, Some(1));
 
     // 10. Verify Progress Overview accurately tracks solved vs attempted vs unattempted!
     let ov = db.get_progress_overview().unwrap();

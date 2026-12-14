@@ -1261,18 +1261,22 @@ impl LocalJudgeApp {
 
         // CODE EDITOR CARD
         card_frame().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let langs = self.judge.languages().to_vec();
-                let cur_lang_info = langs.iter().find(|l| l.id == self.selected_language);
-                let cur_name = cur_lang_info
-                    .map(|l| l.name.clone())
-                    .unwrap_or_else(|| self.selected_language.clone());
-                let cur_version = cur_lang_info
-                    .map(|l| l.version.clone())
-                    .unwrap_or_default();
+            let langs = self.judge.languages().to_vec();
+            let cur_lang_info = langs.iter().find(|l| l.id == self.selected_language);
+            let cur_name = cur_lang_info
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| self.selected_language.clone());
+            let cur_version = cur_lang_info
+                .map(|l| l.version.clone())
+                .unwrap_or_default();
+
+            // Row 1: Language & Multi-run selector (strictly single-line, uniform 32px height)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 32.0;
 
                 let mut lang_changed = false;
                 let lang_cb = egui::ComboBox::from_id_salt("lang_select")
+                    .width(168.0)
                     .selected_text(cur_name)
                     .show_ui(ui, |ui| {
                         for l in &langs {
@@ -1299,7 +1303,7 @@ impl LocalJudgeApp {
                         }
                     });
                 if !cur_version.is_empty() {
-                    lang_cb.response.on_hover_text(cur_version);
+                    lang_cb.response.on_hover_text(&cur_version);
                 }
                 if lang_changed {
                     self.load_draft_for_current();
@@ -1316,9 +1320,13 @@ impl LocalJudgeApp {
                     "Runs each passing test N times to measure median, mean, std dev (σ), min/max, p95, IQR, and variance (CV%). Failing tests still stop immediately.",
                     "Kjører hver godkjent test N ganger for å måle median, snitt, standardavvik (σ), min/maks, p95, IQR og variasjon (CV%). Feilende tester stopper fortsatt umiddelbart.",
                 );
+                let runs_w = match lang {
+                    Lang::En => 118.0,
+                    Lang::No => 142.0,
+                };
                 egui::ComboBox::from_id_salt("runs_per_test_select")
+                    .width(runs_w)
                     .selected_text(runs_sel_text)
-                    .width(108.0)
                     .show_ui(ui, |ui| {
                         let opts: &[(usize, &str, &str)] = &[
                             (1, "1× (Single)", "1× (Enkel)"),
@@ -1337,8 +1345,33 @@ impl LocalJudgeApp {
                     self.set_runs_per_test(chosen_runs);
                 }
 
+                if !cur_version.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&cur_version)
+                                    .monospace()
+                                    .size(11.4)
+                                    .color(THEME.muted),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&cur_version);
+                    });
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // Row 2: Editor actions & line count (strictly single-line, uniform 30px height, zero right-edge clipping)
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 30.0;
+
                 if ui
-                    .button(tr(lang, "Starter code", "Startmal"))
+                    .add(
+                        egui::Button::new(tr(lang, "Starter code", "Startmal"))
+                            .min_size(Vec2::new(0.0, 30.0)),
+                    )
                     .on_hover_text(tr(lang, "Insert starter template", "Fyll inn enkel startkode"))
                     .clicked()
                 {
@@ -1347,11 +1380,14 @@ impl LocalJudgeApp {
                 }
 
                 if ui
-                    .button(tr(lang, "Upload file...", "Last opp fil..."))
+                    .add(
+                        egui::Button::new(tr(lang, "Upload file...", "Last opp fil..."))
+                            .min_size(Vec2::new(0.0, 30.0)),
+                    )
                     .on_hover_text(tr(
                         lang,
-                        "Choose source code file (.rs, .py, .cpp, .c)",
-                        "Velg kildekodefil (.rs, .py, .cpp, .c)",
+                        "Choose source code file (.rs, .py, .java, .cpp, .c)",
+                        "Velg kildekodefil (.rs, .py, .java, .cpp, .c)",
                     ))
                     .clicked()
                 {
@@ -1359,7 +1395,7 @@ impl LocalJudgeApp {
                         .set_title(tr(lang, "Choose source code file", "Velg kildekodefil"))
                         .add_filter(
                             tr(lang, "Source code", "Kildekode"),
-                            &["rs", "py", "cpp", "cc", "cxx", "c", "txt"],
+                            &["rs", "py", "java", "cpp", "cc", "cxx", "c", "txt"],
                         )
                         .pick_file()
                     {
@@ -1383,6 +1419,7 @@ impl LocalJudgeApp {
                                                 Some("python")
                                             }
                                         }
+                                        "java" => Some("java"),
                                         "cpp" | "cc" | "cxx" => Some("cpp"),
                                         "c" => Some("c"),
                                         _ => None,
@@ -1410,7 +1447,13 @@ impl LocalJudgeApp {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr(lang, "Clear", "Tøm")).clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(tr(lang, "Clear", "Tøm"))
+                                .min_size(Vec2::new(0.0, 30.0)),
+                        )
+                        .clicked()
+                    {
                         self.code_text.clear();
                         self.save_current_draft();
                     }

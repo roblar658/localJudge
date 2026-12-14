@@ -955,8 +955,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.5.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.5.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.6.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.6.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),

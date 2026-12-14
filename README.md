@@ -15,7 +15,7 @@ Search and filter across all 120 built-in problems (60 Compression + 60 Fourier/
 ![LocalJudge Problems View (English)](docs/screenshots/problems_en.png)
 
 ### Workspace & Sequential Judging (with Multi-Run Timing Statistics)
-Split-pane problem statement and code editor (Rust, Python 3, Python 3 + NumPy, C++ 20, C 17) with real-time sequential execution that stops immediately on the first failing test, configurable multi-run benchmarking (`1×`–`10×` runs per test), per-test `N× runs` badges, and full timing statistics (**Median**, **Mean**, **StdDev σ**, **Min/Max**, **Spread Δ**, **p95**, **IQR**, **CV%**, visual range bars, and all individual run timings).
+Split-pane problem statement and code editor (Rust, Python 3, Python 3 + NumPy, Java, C++ 20, C 17) with real-time sequential execution that stops immediately on the first failing test, configurable multi-run benchmarking (`1×`–`10×` runs per test), per-test `N× runs` badges, and full timing statistics (**Median**, **Mean**, **StdDev σ**, **Min/Max**, **Spread Δ**, **p95**, **IQR**, **CV%**, visual range bars, and all individual run timings).
 
 ![LocalJudge Workspace & Test Results](docs/screenshots/workspace_en.png)
 
@@ -46,8 +46,8 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
 - **100% Pure Native Rust Desktop App (Zero HTML):** Built with `eframe`/`egui` + `rfd` native Windows dialogs, dark mode only, high-contrast colors, and Windows-native fonts (`Segoe UI` + `Cascadia Mono`).
 - **Sequential Judging with Stop-on-First-Failure:**
   - Enforces **max source code length** (bytes) before compilation (`CLE`).
-  - Compiles & runs **Rust**, **Python 3**, **Python 3 + NumPy**, **C++ 20**, and **C 17** (`CE` on compile/syntax failure).
-  - **First-class Python 3 + NumPy support:** Automatically discovers a Python 3 interpreter with `numpy` across `LOCALJUDGE_PYTHON_NUMPY`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PATH`, and Windows `py -3`; auto-selects `Python 3 + NumPy` when uploading `.py` files that import `numpy`; forces single-thread BLAS (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, etc.) so NumPy stays lightweight under strict per-test memory limits; and enables `PYTHONUTF8=1`.
+  - Compiles & runs **Rust**, **Python 3**, **Python 3 + NumPy**, **Java**, **C++ 20**, and **C 17** (`CE` on compile/syntax failure).
+  - **First-class Python 3 + NumPy & Java support:** Automatically discovers Python + `numpy` (`LOCALJUDGE_PYTHON_NUMPY`, `VIRTUAL_ENV`, `CONDA_PREFIX`, `PATH`, `py -3`) with single-thread BLAS (`OPENBLAS_NUM_THREADS=1`) and discovers Java JDK (`LOCALJUDGE_JAVA_HOME`, `PATH`, `JAVA_HOME`, `~/.jdks`, `Program Files`) with dynamic `-Xmx` + `-XX:+UseSerialGC` and automatic public class name detection (supports `Main` or any custom `public class`), keeping memory well within strict per-test limits.
   - Runs tests strictly sequentially (`#1, #2, #3, ...`) and **immediately stops** remaining tests (`SKIPPED`) on the first failure (`WA`, `TLE`, `MLE`, `RE`).
   - Enforces per-test **time limits** (ms) and per-test **memory limits** (MB via Windows Job Objects).
   - **Multi-run Timing Statistics (`1×`–`10×` runs/test, default `3×`):** Runs each passing test multiple times with microsecond precision to report **Median**, **Mean**, **StdDev (σ)**, **Min/Max**, **Spread (Δ)**, **p95**, **IQR**, **CV%** stability rating, a visual range bar, and every individual run's execution time — clearly badged (`3× runs` / `5× runs`) on every test.
@@ -67,7 +67,7 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
 
 Download and run the standalone Windows installer included in this repository:
 
-- **[`installer/LocalJudge-Setup-1.5.0.msi`](installer/LocalJudge-Setup-1.5.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
+- **[`installer/LocalJudge-Setup-1.6.0.msi`](installer/LocalJudge-Setup-1.6.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
 
 When installed in `Program Files`, LocalJudge automatically stores your SQLite database (`local_judge.db`), code drafts (`drafts.json`), language settings (`settings.json`), and sandbox runs in `%LOCALAPPDATA%\LocalJudge\data`.
 
@@ -77,7 +77,7 @@ When installed in `Program Files`, LocalJudge automatically stores your SQLite d
 
 ### Prerequisites
 - Rust toolchain (`rustc` / `cargo`, Windows GNU/MinGW with `windres` for embedding the Windows icon & version metadata)
-- Optional language runtimes for judging submissions: `rustc`, `python` (+ `numpy`), `g++`, `gcc`
+- Optional language runtimes for judging submissions: `rustc`, `python` (+ `numpy`), `javac`/`java` (JDK), `g++`, `gcc`
 - Optional for rebuilding the `.msi` installer: [WiX Toolset v4](https://wixtoolset.org/) (`dotnet tool install --global wix`)
 
 ### Commands
