@@ -29,6 +29,9 @@ fn load_all_seed() -> Vec<SeedProblem> {
         "problems_fourier_easy.json",
         "problems_fourier_medium.json",
         "problems_fourier_hard.json",
+        "problems_extra_easy.json",
+        "problems_extra_medium.json",
+        "problems_extra_hard.json",
     ] {
         let p = PathBuf::from("seed_data").join(f);
         let text = std::fs::read_to_string(&p)
@@ -45,32 +48,42 @@ fn test_full_judge_end_to_end() {
     let db = Database::open(dir.join("test.db")).unwrap();
     let judge = JudgeEngine::new(dir.join("runs"));
 
-    // 1. Seed all 120 problems (60 Compression + 60 Fourier/FFT/Wavelet/DWT) & verify non-destructive upgrade
+    // 1. Seed all 180 problems across all 17 categories & verify non-destructive upgrades (60 -> 120 -> 180)
     let seeds = load_all_seed();
-    assert_eq!(seeds.len(), 120, "Must have exactly 120 problems");
-    // Simulate upgrading an existing 60-problem database cleanly
-    let inserted_initial = db.seed_problems(&seeds[..60], false).unwrap();
-    assert_eq!(inserted_initial, 60);
-    let inserted_upgrade = db.seed_problems(&seeds, false).unwrap();
-    assert_eq!(inserted_upgrade, 60, "Upgrade must insert exactly the 60 new problems non-destructively");
-    assert_eq!(db.problem_count().unwrap(), 120);
+    assert_eq!(seeds.len(), 180, "Must have exactly 180 problems");
+    let inserted_60 = db.seed_problems(&seeds[..60], false).unwrap();
+    assert_eq!(inserted_60, 60);
+    let inserted_120 = db.seed_problems(&seeds[..120], false).unwrap();
+    assert_eq!(inserted_120, 60);
+    let inserted_180 = db.seed_problems(&seeds, false).unwrap();
+    assert_eq!(inserted_180, 60, "Upgrade must insert exactly the 60 new problems non-destructively");
+    assert_eq!(db.problem_count().unwrap(), 180);
 
     let all_probs = db.list_problems(None, None, None, None, None).unwrap();
     let easy_n = all_probs.iter().filter(|p| p.difficulty == "Enkel").count();
     let med_n = all_probs.iter().filter(|p| p.difficulty == "Middels").count();
     let hard_n = all_probs.iter().filter(|p| p.difficulty == "Vanskelig").count();
-    assert_eq!((easy_n, med_n, hard_n), (40, 40, 40));
+    assert_eq!((easy_n, med_n, hard_n), (60, 60, 60));
 
-    let new_fourier: Vec<_> = all_probs
-        .iter()
-        .filter(|p| p.code.starts_with("FE") || p.code.starts_with("FM") || p.code.starts_with("FH"))
-        .collect();
-    assert_eq!(new_fourier.len(), 60, "Must have 60 Fourier/FFT/Wavelet/DWT problems");
-    let fourier_n = new_fourier.iter().filter(|p| p.category == "Fourier").count();
-    let fft_n = new_fourier.iter().filter(|p| p.category == "FFT").count();
-    let wavelet_n = new_fourier.iter().filter(|p| p.category == "Wavelet").count();
-    let dwt_n = new_fourier.iter().filter(|p| p.category == "DWT").count();
-    assert_eq!((fourier_n, fft_n, wavelet_n, dwt_n), (15, 15, 15, 15));
+    // Verify ALL 17 categories have problems in Easy, Medium, AND Hard!
+    let mut cat_diffs: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    for p in &all_probs {
+        let e = cat_diffs.entry(p.category.clone()).or_insert((0, 0, 0));
+        match p.difficulty.as_str() {
+            "Enkel" => e.0 += 1,
+            "Middels" => e.1 += 1,
+            "Vanskelig" => e.2 += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(cat_diffs.len(), 17, "Expected all 17 categories");
+    for (cat, (ce, cm, ch)) in &cat_diffs {
+        assert!(
+            *ce >= 1 && *cm >= 1 && *ch >= 1,
+            "Category {} must have problems in all 3 difficulties, got ({}, {}, {})",
+            cat, ce, cm, ch
+        );
+    }
 
     let mut total_tests = 0i64;
     for p in &all_probs {
@@ -80,19 +93,19 @@ fn test_full_judge_end_to_end() {
         assert!(p.sample_count >= 3, "Problem {} must have >= 3 sample tests", p.code);
         total_tests += p.test_count;
     }
-    assert_eq!(total_tests, 1920, "Expected 120 * 16 = 1920 verified tests");
+    assert_eq!(total_tests, 2880, "Expected 180 * 16 = 2880 verified tests");
 
     // 2. Search & filters
     let huff = db.list_problems(Some("Huffman"), None, None, None, None).unwrap();
-    assert!(huff.len() >= 4, "Search for 'Huffman' should match multiple problems");
+    assert!(huff.len() >= 8, "Search for 'Huffman' should match multiple problems");
     let bwt = db.list_problems(Some("BWT"), None, None, None, None).unwrap();
-    assert!(bwt.len() >= 4);
+    assert!(bwt.len() >= 6);
     let fft_cat = db.list_problems(None, None, None, Some("FFT"), None).unwrap();
-    assert_eq!(fft_cat.len(), 15);
+    assert_eq!(fft_cat.len(), 18);
     let dwt_cat = db.list_problems(None, None, None, Some("DWT"), None).unwrap();
-    assert_eq!(dwt_cat.len(), 15);
+    assert_eq!(dwt_cat.len(), 18);
     let ai_only = db.list_problems(None, None, None, None, Some("ai")).unwrap();
-    assert_eq!(ai_only.len(), 120);
+    assert_eq!(ai_only.len(), 180);
 
     // 3. Test real Rust AC solution on E01 (16/16 tests)
     let e01_id = db.get_problem_by_code("E01").unwrap().unwrap();
@@ -547,28 +560,30 @@ public class Main {
 
     // 10. Verify Progress Overview accurately tracks solved vs attempted vs unattempted!
     let ov = db.get_progress_overview().unwrap();
-    assert_eq!(ov.total_problems, 121);
+    assert_eq!(ov.total_problems, 181);
     assert_eq!(ov.solved_problems, 5); // E01 + V08 + FE03 + FE14 + FM01
     assert_eq!(ov.attempted_problems, 2); // M01 + CUST01
-    assert_eq!(ov.unattempted_problems, 114);
+    assert_eq!(ov.unattempted_problems, 174);
     assert_eq!(ov.solved_list.len(), 5);
     assert_eq!(ov.attempted_list.len(), 2);
 
-    // 11. Verify all 120 built-in English translations + partial-language fallback + JSON templates + editing!
+    // 11. Verify all 180 built-in English translations + partial-language fallback + JSON templates + editing!
     let en_json = std::fs::read_to_string(PathBuf::from("seed_data").join("problems_en.json")).unwrap();
     let en_list: Vec<SeedTranslation> = serde_json::from_str(&en_json).unwrap();
-    assert_eq!(en_list.len(), 120);
+    assert_eq!(en_list.len(), 180);
     let applied = db.apply_builtin_translations(&en_list, Lang::En, false).unwrap();
-    assert_eq!(applied, 120);
+    assert_eq!(applied, 180);
 
-    // Built-in E01 and FH20 must have both EN and NO cleanly!
-    let fh20_id = db.get_problem_by_code("FH20").unwrap().unwrap();
-    let fh20_en = db.get_problem_lang(fh20_id, Lang::En).unwrap().unwrap();
-    let fh20_no = db.get_problem_lang(fh20_id, Lang::No).unwrap().unwrap();
-    assert_eq!(fh20_en.resolved_lang, "en");
-    assert_eq!(fh20_no.resolved_lang, "no");
-    assert_eq!(fh20_en.available_languages, vec!["en".to_string(), "no".to_string()]);
-    assert_ne!(fh20_en.title, fh20_no.title);
+    // Built-in E01, FH20, XE01, and XH20 must have both EN and NO cleanly!
+    for code in ["FH20", "XE01", "XH20"] {
+        let pid = db.get_problem_by_code(code).unwrap().unwrap();
+        let p_en = db.get_problem_lang(pid, Lang::En).unwrap().unwrap();
+        let p_no = db.get_problem_lang(pid, Lang::No).unwrap().unwrap();
+        assert_eq!(p_en.resolved_lang, "en");
+        assert_eq!(p_no.resolved_lang, "no");
+        assert_eq!(p_en.available_languages, vec!["en".to_string(), "no".to_string()]);
+        assert_ne!(p_en.title, p_no.title);
+    }
 
     // Built-in E01 must have both EN and NO cleanly!
     let e01_en = db.get_problem_lang(e01_id, Lang::En).unwrap().unwrap();

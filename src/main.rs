@@ -48,6 +48,9 @@ fn load_seed_files(seed_dir: &Path) -> Vec<SeedProblem> {
         "problems_fourier_easy.json",
         "problems_fourier_medium.json",
         "problems_fourier_hard.json",
+        "problems_extra_easy.json",
+        "problems_extra_medium.json",
+        "problems_extra_hard.json",
     ] {
         let p = seed_dir.join(f);
         if p.exists() {
@@ -139,10 +142,11 @@ fn main() -> eframe::Result<()> {
     let seed_dir = base_dir.join("seed_data");
     let existing_count = db.problem_count().unwrap_or(0);
     let needs_seed = force_reseed
-        || existing_count < 120
+        || existing_count < 180
         || db.get_problem_by_code("FE01").unwrap_or(None).is_none()
-        || db.get_problem_by_code("FM01").unwrap_or(None).is_none()
-        || db.get_problem_by_code("FH20").unwrap_or(None).is_none();
+        || db.get_problem_by_code("XE01").unwrap_or(None).is_none()
+        || db.get_problem_by_code("XM01").unwrap_or(None).is_none()
+        || db.get_problem_by_code("XH20").unwrap_or(None).is_none();
     if needs_seed {
         let seed_problems = load_seed_files(&seed_dir);
         if !seed_problems.is_empty() {
@@ -150,7 +154,7 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    // Apply English translations for all 120 built-in problems (non-destructive unless --reseed)
+    // Apply English translations for all 180 built-in problems (non-destructive unless --reseed)
     let en_translations = load_english_translations(&seed_dir);
     if !en_translations.is_empty() {
         let _ = db.apply_builtin_translations(&en_translations, Lang::En, force_reseed);

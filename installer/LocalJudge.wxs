@@ -4,7 +4,7 @@
 
   <Package Name="LocalJudge"
            Manufacturer="Robert Larsen"
-           Version="1.6.0.0"
+           Version="1.7.0.0"
            UpgradeCode="6F4C8E21-9A3D-4B7E-8C12-5D9F3E1A7B40"
            Language="1033"
            InstallerVersion="500"
@@ -81,7 +81,7 @@
       </Component>
     </ComponentGroup>
 
-    <!-- 120 AI-generated problems: 60 Compression + 60 Fourier/FFT/Wavelet/DWT (English + Norwegian, 1,920 verified tests) -->
+    <!-- 180 AI-generated problems across all 17 categories (English + Norwegian, 2,880 verified tests) -->
     <ComponentGroup Id="SeedDataComponents" Directory="SeedDataFolder">
       <Component Id="SeedEasy" Guid="EB614075-AD3F-4198-C254-BF705D419C63">
         <File Id="ProblemsEasyJson"
@@ -122,6 +122,27 @@
         <File Id="ProblemsFourierHardJson"
               Name="problems_fourier_hard.json"
               Source="seed_data\problems_fourier_hard.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedExtraEasy" Guid="7E5F3908-82C6-4B13-D5FA-B2609DCE7153">
+        <File Id="ProblemsExtraEasyJson"
+              Name="problems_extra_easy.json"
+              Source="seed_data\problems_extra_easy.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedExtraMedium" Guid="8F604A19-93D7-4C24-E60B-C371AEDF8264">
+        <File Id="ProblemsExtraMediumJson"
+              Name="problems_extra_medium.json"
+              Source="seed_data\problems_extra_medium.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedExtraHard" Guid="90715B2A-A4E8-4D35-F71C-D482BFE09375">
+        <File Id="ProblemsExtraHardJson"
+              Name="problems_extra_hard.json"
+              Source="seed_data\problems_extra_hard.json"
               KeyPath="yes" />
       </Component>
 
@@ -175,7 +196,7 @@
 
     <Feature Id="ProductFeature"
              Title="LocalJudge"
-             Description="LocalJudge desktop application (English &amp; Norwegian) with 120 AI-generated problems (Compression + Fourier/FFT/Wavelet/DWT) and 1,920 verified tests."
+             Description="LocalJudge desktop application (English &amp; Norwegian) with 180 AI-generated problems across 17 categories and 2,880 verified tests."
              Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentGroupRef Id="SeedDataComponents" />

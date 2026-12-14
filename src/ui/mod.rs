@@ -955,8 +955,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.6.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.6.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.7.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.7.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),
@@ -1071,8 +1071,8 @@ impl LocalJudgeApp {
                             ui.label(
                                 RichText::new(tr(
                                     lang,
-                                    "AI-generated problem set · 120 problems",
-                                    "AI-generert oppgavesett · 120 oppgaver",
+                                    "AI-generated problem set · 180 problems",
+                                    "AI-generert oppgavesett · 180 oppgaver",
                                 ))
                                 .strong()
                                 .size(13.0)
@@ -1081,8 +1081,8 @@ impl LocalJudgeApp {
                             ui.label(
                                 RichText::new(tr(
                                     lang,
-                                    "40 easy · 40 medium · 40 hard · 1,920 verified tests",
-                                    "40 enkle · 40 middels · 40 vanskelige · 1 920 verifiserte tester",
+                                    "60 easy · 60 medium · 60 hard · 2,880 verified tests",
+                                    "60 enkle · 60 middels · 60 vanskelige · 2 880 verifiserte tester",
                                 ))
                                 .size(11.8)
                                 .color(THEME.muted),
