@@ -4,7 +4,7 @@
 
   <Package Name="LocalJudge"
            Manufacturer="Robert Larsen"
-           Version="1.3.0.0"
+           Version="1.4.0.0"
            UpgradeCode="6F4C8E21-9A3D-4B7E-8C12-5D9F3E1A7B40"
            Language="1033"
            InstallerVersion="500"
@@ -12,7 +12,7 @@
 
     <SummaryInformation Description="LocalJudge - Local Competitive Programming Judge (Copyright (c) 2026 Robert Larsen, MIT License)"
                         Manufacturer="Robert Larsen"
-                        Keywords="LocalJudge;Competitive Programming;Compression;Rust;Robert Larsen" />
+                        Keywords="LocalJudge;Competitive Programming;Compression;Fourier;FFT;Wavelet;DWT;Rust;Robert Larsen" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of LocalJudge is already installed." />
 
@@ -81,7 +81,7 @@
       </Component>
     </ComponentGroup>
 
-    <!-- 60 AI-generated compression problems (English + Norwegian, 960 verified tests) -->
+    <!-- 120 AI-generated problems: 60 Compression + 60 Fourier/FFT/Wavelet/DWT (English + Norwegian, 1,920 verified tests) -->
     <ComponentGroup Id="SeedDataComponents" Directory="SeedDataFolder">
       <Component Id="SeedEasy" Guid="EB614075-AD3F-4198-C254-BF705D419C63">
         <File Id="ProblemsEasyJson"
@@ -101,6 +101,27 @@
         <File Id="ProblemsHardJson"
               Name="problems_hard.json"
               Source="seed_data\problems_hard.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedFourierEasy" Guid="4B2C06D5-5F93-48E0-A2C7-8F3D6A9B4E20">
+        <File Id="ProblemsFourierEasyJson"
+              Name="problems_fourier_easy.json"
+              Source="seed_data\problems_fourier_easy.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedFourierMedium" Guid="5C3D17E6-60A4-49F1-B3D8-904E7BAC5F31">
+        <File Id="ProblemsFourierMediumJson"
+              Name="problems_fourier_medium.json"
+              Source="seed_data\problems_fourier_medium.json"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="SeedFourierHard" Guid="6D4E28F7-71B5-4A02-C4E9-A15F8CBD6042">
+        <File Id="ProblemsFourierHardJson"
+              Name="problems_fourier_hard.json"
+              Source="seed_data\problems_fourier_hard.json"
               KeyPath="yes" />
       </Component>
 
@@ -154,7 +175,7 @@
 
     <Feature Id="ProductFeature"
              Title="LocalJudge"
-             Description="LocalJudge desktop application (English &amp; Norwegian) with 60 AI-generated compression problems and 960 verified tests."
+             Description="LocalJudge desktop application (English &amp; Norwegian) with 120 AI-generated problems (Compression + Fourier/FFT/Wavelet/DWT) and 1,920 verified tests."
              Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentGroupRef Id="SeedDataComponents" />

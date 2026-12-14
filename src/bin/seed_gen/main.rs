@@ -1,52 +1,69 @@
 mod common;
 mod easy;
+mod fourier_easy;
+mod fourier_hard;
+mod fourier_medium;
 mod hard;
 mod medium;
 
 use std::path::Path;
 
 fn main() {
-    println!("Genererer og verifiserer 60 komprimeringsoppgaver...");
+    println!("Genererer og verifiserer 120 oppgaver (60 komprimering + 60 Fourier/FFT/Wavelet/DWT)...");
 
     let easy_probs = easy::generate_easy();
-    assert_eq!(easy_probs.len(), 20, "Forventet 20 enkle oppgaver");
+    assert_eq!(easy_probs.len(), 20, "Forventet 20 enkle komprimeringsoppgaver");
     let easy_tests: usize = easy_probs.iter().map(|p| p.tests.len()).sum();
-    println!("  [OK] 20 enkle oppgaver generert og kryssverifisert ({} tester).", easy_tests);
+    println!("  [OK] 20 enkle komprimeringsoppgaver generert og kryssverifisert ({} tester).", easy_tests);
 
     let med_probs = medium::generate_medium();
-    assert_eq!(med_probs.len(), 20, "Forventet 20 middels oppgaver");
+    assert_eq!(med_probs.len(), 20, "Forventet 20 middels komprimeringsoppgaver");
     let med_tests: usize = med_probs.iter().map(|p| p.tests.len()).sum();
-    println!("  [OK] 20 middels oppgaver generert og kryssverifisert ({} tester).", med_tests);
+    println!("  [OK] 20 middels komprimeringsoppgaver generert og kryssverifisert ({} tester).", med_tests);
 
     let hard_probs = hard::generate_hard();
-    assert_eq!(hard_probs.len(), 20, "Forventet 20 vanskelige oppgaver");
+    assert_eq!(hard_probs.len(), 20, "Forventet 20 vanskelige komprimeringsoppgaver");
     let hard_tests: usize = hard_probs.iter().map(|p| p.tests.len()).sum();
-    println!("  [OK] 20 vanskelige oppgaver generert og kryssverifisert ({} tester).", hard_tests);
+    println!("  [OK] 20 vanskelige komprimeringsoppgaver generert og kryssverifisert ({} tester).", hard_tests);
+
+    let fe_probs = fourier_easy::generate_fourier_easy();
+    assert_eq!(fe_probs.len(), 20, "Forventet 20 enkle Fourier/FFT/Wavelet/DWT-oppgaver");
+    let fe_tests: usize = fe_probs.iter().map(|p| p.tests.len()).sum();
+    println!("  [OK] 20 enkle Fourier/FFT/Wavelet/DWT-oppgaver generert og kryssverifisert ({} tester).", fe_tests);
+
+    let fm_probs = fourier_medium::generate_fourier_medium();
+    assert_eq!(fm_probs.len(), 20, "Forventet 20 middels Fourier/FFT/Wavelet/DWT-oppgaver");
+    let fm_tests: usize = fm_probs.iter().map(|p| p.tests.len()).sum();
+    println!("  [OK] 20 middels Fourier/FFT/Wavelet/DWT-oppgaver generert og kryssverifisert ({} tester).", fm_tests);
+
+    let fh_probs = fourier_hard::generate_fourier_hard();
+    assert_eq!(fh_probs.len(), 20, "Forventet 20 vanskelige Fourier/FFT/Wavelet/DWT-oppgaver");
+    let fh_tests: usize = fh_probs.iter().map(|p| p.tests.len()).sum();
+    println!("  [OK] 20 vanskelige Fourier/FFT/Wavelet/DWT-oppgaver generert og kryssverifisert ({} tester).", fh_tests);
 
     let out_dir = Path::new("seed_data");
     std::fs::create_dir_all(out_dir).expect("Klarte ikke opprette seed_data");
 
-    std::fs::write(
-        out_dir.join("problems_easy.json"),
-        serde_json::to_string(&easy_probs).unwrap(),
-    )
-    .expect("Kunne ikke skrive problems_easy.json");
+    let outputs: &[(&str, &Vec<common::SeedProblem>)] = &[
+        ("problems_easy.json", &easy_probs),
+        ("problems_medium.json", &med_probs),
+        ("problems_hard.json", &hard_probs),
+        ("problems_fourier_easy.json", &fe_probs),
+        ("problems_fourier_medium.json", &fm_probs),
+        ("problems_fourier_hard.json", &fh_probs),
+    ];
 
-    std::fs::write(
-        out_dir.join("problems_medium.json"),
-        serde_json::to_string(&med_probs).unwrap(),
-    )
-    .expect("Kunne ikke skrive problems_medium.json");
+    for (filename, probs) in outputs {
+        std::fs::write(
+            out_dir.join(filename),
+            serde_json::to_string(probs).unwrap(),
+        )
+        .unwrap_or_else(|e| panic!("Kunne ikke skrive {}: {}", filename, e));
+    }
 
-    std::fs::write(
-        out_dir.join("problems_hard.json"),
-        serde_json::to_string(&hard_probs).unwrap(),
-    )
-    .expect("Kunne ikke skrive problems_hard.json");
-
-    let total_tests = easy_tests + med_tests + hard_tests;
+    let total_tests = easy_tests + med_tests + hard_tests + fe_tests + fm_tests + fh_tests;
     println!(
-        "FERDIG! Totalt 60 AI-genererte komprimeringsoppgaver og {} verifiserte tester skrevet til seed_data/.",
+        "FERDIG! Totalt 120 AI-genererte oppgaver og {} verifiserte tester skrevet til seed_data/.",
         total_tests
     );
 }

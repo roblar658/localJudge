@@ -10,7 +10,7 @@
 ## Screenshots
 
 ### Problems Browser (English)
-Search and filter across all 60 compression problems by difficulty, category, source, status, or available text language — with clear **green for solved** and **red for attempted/failed** visual feedback.
+Search and filter across all 120 built-in problems (60 Compression + 60 Fourier/FFT/Wavelet/DWT) by difficulty, category, source, status, or available text language — with clear **green for solved** and **red for attempted/failed** visual feedback.
 
 ![LocalJudge Problems View (English)](docs/screenshots/problems_en.png)
 
@@ -18,6 +18,11 @@ Search and filter across all 60 compression problems by difficulty, category, so
 Split-pane problem statement and code editor (Rust, Python, C++, C) with real-time sequential execution that stops immediately on the first failing test, configurable multi-run benchmarking (`1×`–`10×` runs per test), per-test `N× runs` badges, and full timing statistics (**Median**, **Mean**, **StdDev σ**, **Min/Max**, **Spread Δ**, **p95**, **IQR**, **CV%**, visual range bars, and all individual run timings).
 
 ![LocalJudge Workspace & Test Results](docs/screenshots/workspace_en.png)
+
+### Fourier, FFT, Wavelet & DWT Challenges
+Includes 60 dedicated signal-processing & transform problems (`FE01`–`FE20`, `FM01`–`FM20`, `FH01`–`FH20`) across **Fourier**, **FFT**, **Wavelet**, and **DWT**, each with motivating stories, exact mathematical specifications, and 16 verified tests.
+
+![LocalJudge Fourier/FFT Problem Workspace](docs/screenshots/fourier_en.png)
 
 ### Edit Problems & Multi-Language Support
 Edit any existing problem's limits, metadata, or translations independently. Problems can exist in **English**, **Norwegian**, or **both** — single-language problems automatically fall back to the available text with a clear language notice.
@@ -30,7 +35,7 @@ Complete reference inside the app for importing problems and test cases via JSON
 ![LocalJudge Help & JSON Format](docs/screenshots/help_en.png)
 
 ### Full Norwegian Variant (`NO`)
-Switch instantaneously between **English** and **Norwegian** from the top bar — including all UI strings, judge messages, help documentation, and all 60 built-in compression problems.
+Switch instantaneously between **English** and **Norwegian** from the top bar — including all UI strings, judge messages, help documentation, and all 120 built-in problems.
 
 ![LocalJudge Norwegian View](docs/screenshots/problems_no.png)
 
@@ -45,9 +50,10 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
   - Runs tests strictly sequentially (`#1, #2, #3, ...`) and **immediately stops** remaining tests (`SKIPPED`) on the first failure (`WA`, `TLE`, `MLE`, `RE`).
   - Enforces per-test **time limits** (ms) and per-test **memory limits** (MB via Windows Job Objects).
   - **Multi-run Timing Statistics (`1×`–`10×` runs/test, default `3×`):** Runs each passing test multiple times with microsecond precision to report **Median**, **Mean**, **StdDev (σ)**, **Min/Max**, **Spread (Δ)**, **p95**, **IQR**, **CV%** stability rating, a visual range bar, and every individual run's execution time — clearly badged (`3× runs` / `5× runs`) on every test.
-- **60 AI-Generated Compression Problems (960 Verified Tests):**
-  - **20 Easy**, **20 Medium**, and **20 Hard** compression challenges (RLE, Delta, ZigZag, Varint, Huffman, LZ77/LZSS/LZW, BWT, MTF, Arithmetic Coding, rANS, Wavelet/PNG filters, Optimal Parsing, and more) with motivating stories.
-  - All 60 built-in problems are clearly marked as **AI-generated** and cross-verified against reference solutions in Rust, with 16 tests per problem (960 tests total) and full **English + Norwegian** text.
+- **120 AI-Generated Problems (1,920 Verified Tests):**
+  - **60 Compression Problems** (`E01`–`E20`, `M01`–`M20`, `V01`–`V20` — 20 Easy, 20 Medium, 20 Hard): RLE, Delta, ZigZag, Varint, Huffman, LZ77/LZSS/LZW, BWT, MTF, Arithmetic Coding, rANS, Wavelet/PNG filters, Optimal Parsing, and more.
+  - **60 Fourier Transform, FFT, Wavelet & DWT Problems** (`FE01`–`FE20`, `FM01`–`FM20`, `FH01`–`FH20` — 20 Easy, 20 Medium, 20 Hard; 15 each in `Fourier`, `FFT`, `Wavelet`, `DWT`): DFT/Parseval, Goertzel, Hann/STFT, Bandpass, 1D & 8×8 2D DCT-II, Bluestein arbitrary-length FFT, 2D FFT image registration, Cepstrum echo detection, Spectral Deconvolution, NTT (`mod 998244353`), FWHT XOR convolution, Wildcard & Circular DNA FFT matching, Polynomial Inversion, CDQ + NTT, Subset Convolution, Huge Integer Multiplication, Integer Haar S-transform (1D/2D/Mallat/SPIHT), Le Gall 5/3 lifting (1D/2D arbitrary size), Q16 CDF 9/7, Daubechies `db2`/`db3`, À Trous SWT, Morlet CWT scalogram, 1D/2D Wavelet Packet Best-Basis DP, and Rate-Distortion DP.
+  - All 120 built-in problems have motivating stories, are clearly marked as **AI-generated**, and are cross-verified against reference solutions in Rust with 16 tests per problem (1,920 tests total) and full **English + Norwegian** text.
 - **Create, Edit, Import & Export Problems and Tests:**
   - Upload problems via form or `.json` file (single object or array, with optional `"language"` and `"translations"`).
   - Edit any existing problem or individual test case, or export a problem (with all translations & tests) as JSON.
@@ -60,7 +66,7 @@ Switch instantaneously between **English** and **Norwegian** from the top bar �
 
 Download and run the standalone Windows installer included in this repository:
 
-- **[`installer/LocalJudge-Setup-1.3.0.msi`](installer/LocalJudge-Setup-1.3.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
+- **[`installer/LocalJudge-Setup-1.4.0.msi`](installer/LocalJudge-Setup-1.4.0.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
 
 When installed in `Program Files`, LocalJudge automatically stores your SQLite database (`local_judge.db`), code drafts (`drafts.json`), language settings (`settings.json`), and sandbox runs in `%LOCALAPPDATA%\LocalJudge\data`.
 

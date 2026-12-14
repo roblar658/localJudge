@@ -388,8 +388,8 @@ impl LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "• Switch interface language anytime: Click EN or NO in the top bar. All 60 built-in compression problems include both English and Norwegian text.",
-                            "• Skift språk når som helst: Klikk EN eller NO i topplinjen. Alle de 60 innebygde komprimeringsoppgavene finnes på både engelsk og norsk.",
+                            "• Switch interface language anytime: Click EN or NO in the top bar. All 120 built-in problems (60 Compression + 60 Fourier/FFT/Wavelet/DWT) include both English and Norwegian text.",
+                            "• Skift språk når som helst: Klikk EN eller NO i topplinjen. Alle de 120 innebygde oppgavene (60 komprimering + 60 Fourier/FFT/Wavelet/DWT) finnes på både engelsk og norsk.",
                         ))
                         .size(13.4)
                         .color(THEME.text_secondary),

@@ -944,8 +944,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.3.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.3.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.4.0  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.4.0  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),
@@ -1042,8 +1042,8 @@ impl LocalJudgeApp {
                 ui.label(
                     RichText::new(tr(
                         lang,
-                        "Compression challenges with local sequential judging — stops immediately on first failure.",
-                        "Komprimeringsoppgaver med lokal sekvensiell testing — stopper umiddelbart ved første feil.",
+                        "Compression, Fourier, FFT, Wavelet & DWT challenges with local sequential judging — stops immediately on first failure.",
+                        "Komprimering, Fourier, FFT, Wavelet og DWT — lokal sekvensiell testing som stopper umiddelbart ved første feil.",
                     ))
                     .size(13.8)
                     .color(THEME.muted),
@@ -1060,8 +1060,8 @@ impl LocalJudgeApp {
                             ui.label(
                                 RichText::new(tr(
                                     lang,
-                                    "AI-generated problem set · 60 problems",
-                                    "AI-generert oppgavesett · 60 oppgaver",
+                                    "AI-generated problem set · 120 problems",
+                                    "AI-generert oppgavesett · 120 oppgaver",
                                 ))
                                 .strong()
                                 .size(13.0)
@@ -1070,8 +1070,8 @@ impl LocalJudgeApp {
                             ui.label(
                                 RichText::new(tr(
                                     lang,
-                                    "20 easy · 20 medium · 20 hard · 960 verified tests",
-                                    "20 enkle · 20 middels · 20 vanskelige · 960 verifiserte tester",
+                                    "40 easy · 40 medium · 40 hard · 1,920 verified tests",
+                                    "40 enkle · 40 middels · 40 vanskelige · 1 920 verifiserte tester",
                                 ))
                                 .size(11.8)
                                 .color(THEME.muted),
@@ -1092,8 +1092,8 @@ impl LocalJudgeApp {
                     .hint_text(
                         RichText::new(tr(
                             lang,
-                            "Search by code (E01), title, technique (Huffman, LZ77, BWT, rANS) or story...",
-                            "Søk på kode (E01), tittel, teknikk (Huffman, LZ77, BWT, rANS) eller historie...",
+                            "Search by code (E01, FE01), title, technique (FFT, Wavelet, DWT, Huffman, BWT) or story...",
+                            "Søk på kode (E01, FE01), tittel, teknikk (FFT, Wavelet, DWT, Huffman, BWT) eller historie...",
                         ))
                         .color(THEME.muted),
                     )
