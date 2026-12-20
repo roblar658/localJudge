@@ -406,6 +406,93 @@ public class HaarSolver {
     assert_eq!(sub_java_ce.verdict, "CE");
     assert!(!sub_java_ce.compile_output.is_empty());
 
+    // 6e. Test C++ 20 (using <bits/stdc++.h> + <chrono> to guard against clock_gettime64 DLL mismatch!) and C 17!
+    assert!(
+        judge.is_language_supported("cpp"),
+        "Expected g++ (C++ 20) to be detected on this system"
+    );
+    assert!(
+        judge.is_language_supported("c"),
+        "Expected gcc (C 17) to be detected on this system"
+    );
+    let e01_cpp = r#"
+#include <bits/stdc++.h>
+using namespace std;
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+    volatile auto t0 = chrono::steady_clock::now().time_since_epoch().count();
+    (void)t0;
+    string s;
+    if (!(cin >> s)) return 0;
+    string out;
+    out.reserve(s.size() * 2);
+    for (size_t i = 0; i < s.size(); ) {
+        size_t j = i + 1;
+        while (j < s.size() && s[j] == s[i]) ++j;
+        out += to_string(j - i);
+        out.push_back(s[i]);
+        i = j;
+    }
+    cout << out << "\n";
+    return 0;
+}
+"#;
+    let sub_e01_cpp = judge
+        .judge_submission_sync(&db, e01_id, "cpp", e01_cpp, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_e01_cpp.verdict, "AC",
+        "E01 C++ 20 failed: {:?}",
+        sub_e01_cpp
+    );
+    assert_eq!(sub_e01_cpp.passed_tests, 16);
+
+    let fe03_c = r#"
+#include <stdio.h>
+#include <stdlib.h>
+
+static long long floor_div2(long long d) {
+    return (d >= 0) ? (d / 2) : -((-d + 1) / 2);
+}
+
+int main(void) {
+    int n = 0;
+    if (scanf("%d", &n) != 1) return 0;
+    long long *s = (long long *)malloc((size_t)(n / 2) * sizeof(long long));
+    long long *d = (long long *)malloc((size_t)(n / 2) * sizeof(long long));
+    for (int i = 0; i < n / 2; ++i) {
+        long long a = 0, b = 0;
+        if (scanf("%lld %lld", &a, &b) != 2) break;
+        long long diff = a - b;
+        d[i] = diff;
+        s[i] = b + floor_div2(diff);
+    }
+    for (int i = 0; i < n / 2; ++i) {
+        if (i) putchar(' ');
+        printf("%lld", s[i]);
+    }
+    putchar('\n');
+    for (int i = 0; i < n / 2; ++i) {
+        if (i) putchar(' ');
+        printf("%lld", d[i]);
+    }
+    putchar('\n');
+    free(s);
+    free(d);
+    return 0;
+}
+"#;
+    let sub_fe03_c = judge
+        .judge_submission_sync(&db, fe03_id, "c", fe03_c, |_| {})
+        .unwrap();
+    assert_eq!(
+        sub_fe03_c.verdict, "AC",
+        "FE03 C 17 failed: {:?}",
+        sub_fe03_c
+    );
+    assert_eq!(sub_fe03_c.passed_tests, 16);
+
     // 7. Test Max Code Length (CLE)
     let m01_id = db.get_problem_by_code("M01").unwrap().unwrap();
     let giant_code = format!("fn main() {{ /* {} */ }}", "x".repeat(15_000));

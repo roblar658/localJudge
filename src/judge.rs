@@ -42,6 +42,8 @@ pub struct JudgeEngine {
     python_cmd: Option<(PathBuf, Vec<String>)>,
     python_numpy_cmd: Option<(PathBuf, Vec<String>)>,
     java_cmd: Option<(PathBuf, PathBuf)>, // (javac, java)
+    cpp_cmd: Option<PathBuf>,
+    c_cmd: Option<PathBuf>,
 }
 
 pub fn language_display_label(id: &str) -> &str {
@@ -70,7 +72,8 @@ pub struct SingleRunResult {
 impl JudgeEngine {
     pub fn new(work_root: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(&work_root);
-        let (languages, python_cmd, python_numpy_cmd, java_cmd) = detect_languages();
+        let (languages, python_cmd, python_numpy_cmd, java_cmd, cpp_cmd, c_cmd) =
+            detect_languages();
         Self {
             work_root,
             run_lock: Arc::new(Mutex::new(())),
@@ -78,6 +81,8 @@ impl JudgeEngine {
             python_cmd,
             python_numpy_cmd,
             java_cmd,
+            cpp_cmd,
+            c_cmd,
         }
     }
 
@@ -217,6 +222,8 @@ impl JudgeEngine {
             self.python_cmd.as_ref(),
             self.python_numpy_cmd.as_ref(),
             self.java_cmd.as_ref(),
+            self.cpp_cmd.as_deref(),
+            self.c_cmd.as_deref(),
         ) {
             Ok(cmd_spec) => cmd_spec,
             Err(compile_err) => {
@@ -529,6 +536,21 @@ fn detect_java_main_class(source: &str) -> String {
     first_class.unwrap_or_else(|| "Main".to_string())
 }
 
+/// Prepends a compiler's bin directory to PATH for child execution so Windows always
+/// resolves matching MinGW runtime DLLs (libstdc++, libwinpthread, libgcc) ahead of any
+/// older copies shipped by other toolchains on Machine PATH.
+fn prepend_compiler_bin_to_path_env(compiler_exe: &Path) -> Vec<(String, String)> {
+    let Some(bin_dir) = compiler_exe.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let new_path = match std::env::var("PATH") {
+        Ok(cur) if !cur.is_empty() => format!("{}{}{}", bin_dir.display(), sep, cur),
+        _ => bin_dir.display().to_string(),
+    };
+    vec![("PATH".to_string(), new_path)]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_source(
     language: &str,
@@ -539,6 +561,8 @@ fn compile_source(
     python_cmd: Option<&(PathBuf, Vec<String>)>,
     python_numpy_cmd: Option<&(PathBuf, Vec<String>)>,
     java_cmd: Option<&(PathBuf, PathBuf)>,
+    cpp_cmd: Option<&Path>,
+    c_cmd: Option<&Path>,
 ) -> Result<CompiledCommand, String> {
     match language {
         "rust" => {
@@ -568,47 +592,87 @@ fn compile_source(
             let src = dir.join("solution.cpp");
             let exe = dir.join("solution.exe");
             std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
-            let mut cmd = Command::new("g++");
-            cmd.arg("-O2")
-                .arg("-std=c++20")
-                .arg("-o")
-                .arg(&exe)
-                .arg(&src)
-                .current_dir(dir)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            let gxx = cpp_cmd.unwrap_or_else(|| Path::new("g++"));
+            let run_env = prepend_compiler_bin_to_path_env(gxx);
 
-            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+            let build = |use_static: bool| -> Result<(), String> {
+                let mut cmd = Command::new(gxx);
+                cmd.arg("-O2").arg("-std=c++20");
+                if use_static {
+                    cmd.arg("-static");
+                }
+                cmd.arg("-o")
+                    .arg(&exe)
+                    .arg(&src)
+                    .current_dir(dir)
+                    .envs(run_env.iter().map(|(k, v)| (k, v)))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)
+            };
+
+            if cfg!(windows) {
+                if let Err(err) = build(true) {
+                    if err.contains("cannot find -l") {
+                        build(false)?;
+                    } else {
+                        return Err(err);
+                    }
+                }
+            } else {
+                build(false)?;
+            }
+
             Ok(CompiledCommand {
                 program: exe,
                 args: vec![],
-                env: vec![],
+                env: run_env,
             })
         }
         "c" => {
             let src = dir.join("solution.c");
             let exe = dir.join("solution.exe");
             std::fs::write(&src, source_code).map_err(|e| e.to_string())?;
-            let mut cmd = Command::new("gcc");
-            cmd.arg("-O2")
-                .arg("-std=c17")
-                .arg("-o")
-                .arg(&exe)
-                .arg(&src)
-                .arg("-lm")
-                .current_dir(dir)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            let gcc = c_cmd.unwrap_or_else(|| Path::new("gcc"));
+            let run_env = prepend_compiler_bin_to_path_env(gcc);
 
-            run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)?;
+            let build = |use_static: bool| -> Result<(), String> {
+                let mut cmd = Command::new(gcc);
+                cmd.arg("-O2").arg("-std=c17");
+                if use_static {
+                    cmd.arg("-static");
+                }
+                cmd.arg("-o")
+                    .arg(&exe)
+                    .arg(&src)
+                    .arg("-lm")
+                    .current_dir(dir)
+                    .envs(run_env.iter().map(|(k, v)| (k, v)))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                run_compiler_with_timeout(cmd, Duration::from_secs(30), ui_lang)
+            };
+
+            if cfg!(windows) {
+                if let Err(err) = build(true) {
+                    if err.contains("cannot find -l") {
+                        build(false)?;
+                    } else {
+                        return Err(err);
+                    }
+                }
+            } else {
+                build(false)?;
+            }
+
             Ok(CompiledCommand {
                 program: exe,
                 args: vec![],
-                env: vec![],
+                env: run_env,
             })
         }
         "python" | "python_numpy" => {
@@ -1466,25 +1530,93 @@ fn resolve_java_jdk() -> Option<(PathBuf, PathBuf, String)> {
     None
 }
 
+fn resolve_c_family_compiler(env_override: &str, exe_base: &str) -> Option<(PathBuf, String)> {
+    let exe_name = if cfg!(windows) {
+        format!("{}.exe", exe_base)
+    } else {
+        exe_base.to_string()
+    };
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(custom) = std::env::var(env_override) {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed));
+        }
+    }
+
+    // Search PATH explicitly so we get the full executable path (and its bin directory)
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let p = dir.join(&exe_name);
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+
+    // Scan standard Windows MinGW/MSYS2/WinLibs install directories as fallback
+    #[cfg(windows)]
+    {
+        for dir in [
+            r"C:\mingw64\bin",
+            r"C:\msys64\ucrt64\bin",
+            r"C:\msys64\mingw64\bin",
+            r"C:\Program Files\mingw64\bin",
+        ] {
+            let p = PathBuf::from(dir).join(&exe_name);
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let p = PathBuf::from(local)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join(&exe_name);
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+
+    candidates.push(PathBuf::from(exe_base));
+
+    for cand in candidates {
+        let env = prepend_compiler_bin_to_path_env(&cand);
+        if let Some(ver) = probe_tool_with_env(&cand, &[], &["--version"], &env) {
+            return Some((cand, ver));
+        }
+    }
+    None
+}
+
 fn detect_languages() -> (
     Vec<LanguageInfo>,
     Option<(PathBuf, Vec<String>)>,
     Option<(PathBuf, Vec<String>)>,
     Option<(PathBuf, PathBuf)>,
+    Option<PathBuf>,
+    Option<PathBuf>,
 ) {
     let rust_ver = probe_tool("rustc", &["--version"]);
     let py_found = resolve_python_plain();
     let py_np_found = resolve_python_numpy();
     let java_found = resolve_java_jdk();
-    let cpp_ver = probe_tool("g++", &["--version"]);
-    let c_ver = probe_tool("gcc", &["--version"]);
+    let cpp_found = resolve_c_family_compiler("LOCALJUDGE_GXX", "g++");
+    let c_found = resolve_c_family_compiler("LOCALJUDGE_GCC", "gcc");
 
     let python_cmd = py_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
     let python_numpy_cmd = py_np_found.as_ref().map(|(p, a, _)| (p.clone(), a.clone()));
     let java_cmd = java_found.as_ref().map(|(jc, j, _)| (jc.clone(), j.clone()));
+    let cpp_cmd = cpp_found.as_ref().map(|(p, _)| p.clone());
+    let c_cmd = c_found.as_ref().map(|(p, _)| p.clone());
     let py_ver = py_found.map(|(_, _, v)| v);
     let py_np_ver = py_np_found.map(|(_, _, v)| v);
     let java_ver = java_found.map(|(_, _, v)| v);
+    let cpp_ver = cpp_found.map(|(_, v)| v);
+    let c_ver = c_found.map(|(_, v)| v);
 
     let langs = vec![
         LanguageInfo {
@@ -1616,5 +1748,5 @@ int main(void) {
         },
     ];
 
-    (langs, python_cmd, python_numpy_cmd, java_cmd)
+    (langs, python_cmd, python_numpy_cmd, java_cmd, cpp_cmd, c_cmd)
 }
