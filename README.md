@@ -67,7 +67,7 @@ Switch instantaneously between **English** and **Norwegian** from the top bar â€
 
 Download and run the standalone Windows installer included in this repository:
 
-- **[`installer/LocalJudge-Setup-1.7.1.msi`](installer/LocalJudge-Setup-1.7.1.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
+- **[`installer/LocalJudge-Setup-1.7.2.msi`](installer/LocalJudge-Setup-1.7.2.msi)** (x64, installs to `Program Files\LocalJudge` with Start Menu and Desktop shortcuts).
 
 When installed in `Program Files`, LocalJudge automatically stores your SQLite database (`local_judge.db`), code drafts (`drafts.json`), language settings (`settings.json`), and sandbox runs in `%LOCALAPPDATA%\LocalJudge\data`.
 

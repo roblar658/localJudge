@@ -955,8 +955,8 @@ impl eframe::App for LocalJudgeApp {
                     ui.label(
                         RichText::new(tr(
                             lang,
-                            "LocalJudge v1.7.1  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
-                            "LocalJudge v1.7.1  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
+                            "LocalJudge v1.7.2  ·  Copyright © 2026 Robert Larsen  ·  MIT License",
+                            "LocalJudge v1.7.2  ·  Copyright © 2026 Robert Larsen  ·  MIT-lisens",
                         ))
                         .size(11.8)
                         .color(THEME.muted),
@@ -1342,13 +1342,18 @@ impl LocalJudgeApp {
                         })
                         .show(ui, |ui| {
                             let row_w = ui.available_width();
-                            let btn_col_w = 132.0;
-                            let left_col_w = (row_w - btn_col_w - 14.0).max(200.0);
+                            ui.set_min_width(row_w);
+                            let btn_col_w = 128.0;
+                            let spacing_x = ui.spacing().item_spacing.x;
+                            let gap = 12.0;
+                            let left_col_w = (row_w - btn_col_w - gap - spacing_x * 2.0).max(200.0);
                             ui.horizontal(|ui| {
+                                ui.set_min_width(row_w);
                                 ui.allocate_ui_with_layout(
                                     Vec2::new(left_col_w, 0.0),
                                     egui::Layout::top_down(egui::Align::LEFT),
                                     |ui| {
+                                        ui.set_min_width(left_col_w);
                                         ui.set_max_width(left_col_w);
                                         ui.horizontal_wrapped(|ui| {
                                             code_pill(ui, &p.code);
@@ -1367,16 +1372,22 @@ impl LocalJudgeApp {
                                             }
                                         });
                                         ui.add_space(5.0);
-                                        ui.label(
-                                            RichText::new(&p.title)
-                                                .strong()
-                                                .size(16.2)
-                                                .color(THEME.text),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&p.title)
+                                                    .strong()
+                                                    .size(16.2)
+                                                    .color(THEME.text),
+                                            )
+                                            .wrap(),
                                         );
-                                        ui.label(
-                                            RichText::new(&p.story_preview)
-                                                .size(13.4)
-                                                .color(THEME.text_secondary),
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&p.story_preview)
+                                                    .size(13.4)
+                                                    .color(THEME.text_secondary),
+                                            )
+                                            .truncate(),
                                         );
                                         ui.add_space(4.0);
                                         let meta = match lang {
@@ -1409,8 +1420,14 @@ impl LocalJudgeApp {
                                     },
                                 );
 
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.vertical(|ui| {
+                                ui.add_space(gap);
+
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(btn_col_w, 0.0),
+                                    egui::Layout::top_down_justified(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(btn_col_w);
+                                        ui.set_max_width(btn_col_w);
                                         let (btn_lbl, btn_fill, btn_txt, btn_stroke) = match p.status.as_str() {
                                             "solved" => (
                                                 tr(lang, "✓ Solved", "✓ Løst"),
@@ -1442,14 +1459,14 @@ impl LocalJudgeApp {
                                                 .fill(btn_fill)
                                                 .stroke(btn_stroke)
                                                 .corner_radius(CornerRadius::same(8))
-                                                .min_size(Vec2::new(122.0, 32.0)),
+                                                .min_size(Vec2::new(btn_col_w, 32.0)),
                                             )
                                             .clicked()
                                         {
                                             inner_btn_clicked = true;
                                             to_open = Some(p.id);
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(5.0);
                                         if ui
                                             .add(
                                                 egui::Button::new(
@@ -1461,7 +1478,7 @@ impl LocalJudgeApp {
                                                 .fill(THEME.surface_alt)
                                                 .stroke(Stroke::new(1.0_f32, THEME.border_hover))
                                                 .corner_radius(CornerRadius::same(7))
-                                                .min_size(Vec2::new(122.0, 26.0)),
+                                                .min_size(Vec2::new(btn_col_w, 28.0)),
                                             )
                                             .on_hover_text(tr(
                                                 lang,
@@ -1473,8 +1490,8 @@ impl LocalJudgeApp {
                                             inner_btn_clicked = true;
                                             to_edit = Some(p.id);
                                         }
-                                    });
-                                });
+                                    },
+                                );
                             });
                         })
                         .response;
@@ -1697,12 +1714,17 @@ impl LocalJudgeApp {
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::same(10))
                                     .show(ui, |ui| {
-                                        let left_w = (ui.available_width() - 125.0).max(140.0);
+                                        let row_w = ui.available_width();
+                                        ui.set_min_width(row_w);
+                                        let btn_w = 112.0;
+                                        let left_w = (row_w - btn_w - ui.spacing().item_spacing.x - 8.0).max(140.0);
                                         ui.horizontal(|ui| {
+                                            ui.set_min_width(row_w);
                                             ui.allocate_ui_with_layout(
                                                 Vec2::new(left_w, 0.0),
                                                 egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
+                                                    ui.set_min_width(left_w);
                                                     ui.set_max_width(left_w);
                                                     ui.horizontal_wrapped(|ui| {
                                                         code_pill(ui, &p.code);
@@ -1729,9 +1751,12 @@ impl LocalJudgeApp {
                                                     );
                                                 },
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(btn_w, 0.0),
+                                                egui::Layout::top_down_justified(egui::Align::Center),
                                                 |ui| {
+                                                    ui.set_min_width(btn_w);
+                                                    ui.set_max_width(btn_w);
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
@@ -1743,7 +1768,8 @@ impl LocalJudgeApp {
                                                                 .strong()
                                                                 .color(Color32::WHITE),
                                                             )
-                                                            .fill(THEME.red_solid),
+                                                            .fill(THEME.red_solid)
+                                                            .min_size(Vec2::new(btn_w, 30.0)),
                                                         )
                                                         .clicked()
                                                     {
@@ -1786,12 +1812,17 @@ impl LocalJudgeApp {
                                     .corner_radius(CornerRadius::same(8))
                                     .inner_margin(Margin::same(10))
                                     .show(ui, |ui| {
-                                        let left_w = (ui.available_width() - 90.0).max(150.0);
+                                        let row_w = ui.available_width();
+                                        ui.set_min_width(row_w);
+                                        let btn_w = 88.0;
+                                        let left_w = (row_w - btn_w - ui.spacing().item_spacing.x - 8.0).max(150.0);
                                         ui.horizontal(|ui| {
+                                            ui.set_min_width(row_w);
                                             ui.allocate_ui_with_layout(
                                                 Vec2::new(left_w, 0.0),
                                                 egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
+                                                    ui.set_min_width(left_w);
                                                     ui.set_max_width(left_w);
                                                     ui.horizontal_wrapped(|ui| {
                                                         code_pill(ui, &p.code);
@@ -1811,9 +1842,12 @@ impl LocalJudgeApp {
                                                     );
                                                 },
                                             );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(btn_w, 0.0),
+                                                egui::Layout::top_down_justified(egui::Align::Center),
                                                 |ui| {
+                                                    ui.set_min_width(btn_w);
+                                                    ui.set_max_width(btn_w);
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
@@ -1821,7 +1855,8 @@ impl LocalJudgeApp {
                                                                     .strong()
                                                                     .color(Color32::WHITE),
                                                             )
-                                                            .fill(THEME.green_solid),
+                                                            .fill(THEME.green_solid)
+                                                            .min_size(Vec2::new(btn_w, 30.0)),
                                                         )
                                                         .clicked()
                                                     {
